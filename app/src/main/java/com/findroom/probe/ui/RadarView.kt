@@ -10,47 +10,76 @@ import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.MotionEvent
 import android.view.View
 import com.findroom.probe.fusion.DualMicDirectionSolver
+import com.findroom.probe.fusion.GeoRelate
 import com.findroom.probe.fusion.OrientationHistory
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.max
+import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * High-FPS unified radar instrument displaying:
- *  - Far/mid range (when acoustic is not locked): GPS true-North direction wedge, arrow & target dot
- *    (or dashed distance ring when inside the GPS accuracy circle / compass unstable)
- *  - Close range: 360° dual-mic probability heatmap ring + locked emerald acoustic arrow (100 Hz gyro)
- *  - Rotating 360° compass bezel ticks, cardinal E/S/W labels, and outward red North triangle + "N"
+ * Unified 360° multi-peer radar instrument (aligned with find-room Web `radar.js` + `geo.js`):
+ *  - Renders ALL endpoints in the room simultaneously (persistent per-peer color dot + initial +
+ *    clipped GPS accuracy blur circle; dashed/hollow when stale or vague; clamped on outer bezel).
+ *  - Supports tapping any peer dot directly on the radar to switch the selected target.
+ *  - For the selected target:
+ *      * Far/mid GPS: `ARROW` / `SECTOR` / `NEAR` / `RING` matching Web `geo.relate()`
+ *      * Active acoustic lock: crisp emerald gyro-anchored arrow & wedge + 360° probability heatmap
+ *      * Post-stop retained acoustic: soft muted dashed ghost wedge & arrow so last-known direction
+ *        never abruptly vanishes when stopping sound
+ *  - Rotating 360° compass bezel ticks, subtle E/S/W labels, and outward red North triangle + "N".
  */
 class RadarView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
 ) : View(context, attrs) {
 
-    data class GpsGuide(
-        val meters: Double,
-        val bearingDeg: Double,
-        val errDeg: Double,
-        val phoneNorthDeg: Double,
-        val compassValid: Boolean,
+    data class AcousticGuide(
+        val azimuthDeg: Double,
+        val errorDeg: Int,
+        val locked: Boolean,
+        val retained: Boolean,
+        val ageMs: Long,
+        val distM: Double? = null,
     )
 
-    private var estimate: DualMicDirectionSolver.Estimate? = null
-    private var gpsGuide: GpsGuide? = null
+    data class PeerMark(
+        val id: String,
+        val letter: String,
+        val color: Int,
+        val selected: Boolean,
+        val rel: GeoRelate.Relation?,
+        val stale: Boolean,
+        val acoustic: AcousticGuide? = null,
+    )
+
+    private data class DrawnDot(
+        var id: String = "",
+        var x: Float = 0f,
+        var y: Float = 0f,
+    )
+
+    var onPeerTapped: ((String) -> Unit)? = null
+
+    private var marks: List<PeerMark> = emptyList()
+    private var liveHeatmapEstimate: DualMicDirectionSolver.Estimate? = null
     private var phoneForwardDeg: Double = 0.0
     private var compassHeadingDeg: Double? = null
     private var compassConfident: Boolean = true
-    private var targetLetter: String = "?"
-    private var rangeMeters: Double = 10.0
+    private var rangeMeters: Double = 20.0
+
+    private val drawnDots = ArrayList<DrawnDot>(16)
+    private var drawnDotCount = 0
 
     private var lastShaderCx: Float = -1f
     private var lastShaderCy: Float = -1f
     private var lastShaderRadius: Float = -1f
+    private val dialClipPath = Path()
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#111A15")
@@ -97,56 +126,63 @@ class RadarView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.BUTT
     }
+    private val blurFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val blurStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
+    }
     private val distRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#38BDF8")
         style = Paint.Style.STROKE
         strokeWidth = 4f
-        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
     }
     private val wedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(66, 52, 211, 153)
         style = Paint.Style.FILL
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#34D399")
-        style = Paint.Style.STROKE
-        strokeWidth = 7.5f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#10B981")
-        style = Paint.Style.FILL
-    }
-    private val gpsWedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(58, 245, 158, 11)
-        style = Paint.Style.FILL
-    }
-    private val gpsArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F59E0B")
         style = Paint.Style.STROKE
         strokeWidth = 7f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val gpsDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#D97706")
-        style = Paint.Style.FILL
+    private val ghostArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(170, 94, 234, 212)
+        style = Paint.Style.STROKE
+        strokeWidth = 5.5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
+    }
+    private val ghostHeadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(185, 94, 234, 212)
+        style = Paint.Style.STROKE
+        strokeWidth = 5.5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(175, 10, 15, 12)
         style = Paint.Style.FILL
     }
+    private val dotFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val dotBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#ECF5F0")
         style = Paint.Style.STROKE
-        strokeWidth = 3.2f
+        strokeWidth = 3f
     }
-    private val gpsRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#F59E0B")
+    private val dotDashedBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.8f
-        pathEffect = DashPathEffect(floatArrayOf(14f, 12f), 0f)
+        strokeWidth = 3f
+        pathEffect = DashPathEffect(floatArrayOf(9f, 6f), 0f)
+    }
+    private val selectedRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(185, 52, 211, 153)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.8f
     }
     private val meGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(42, 52, 211, 153)
@@ -183,7 +219,7 @@ class RadarView @JvmOverloads constructor(
     private val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
-        textSize = 34f
+        textSize = 32f
         isFakeBoldText = true
     }
 
@@ -192,32 +228,65 @@ class RadarView @JvmOverloads constructor(
     private val path = Path()
 
     fun update(
-        estimate: DualMicDirectionSolver.Estimate?,
+        peerMarks: List<PeerMark>,
+        liveHeatmapEstimate: DualMicDirectionSolver.Estimate?,
         phoneForwardDeg: Double,
-        targetLetter: String = "?",
-        gpsGuide: GpsGuide? = null,
-        compassHeadingDeg: Double? = null,
-        compassConfident: Boolean = true,
+        compassHeadingDeg: Double?,
+        compassConfident: Boolean,
     ) {
-        this.estimate = estimate
-        this.gpsGuide = gpsGuide
+        this.marks = peerMarks
+        this.liveHeatmapEstimate = liveHeatmapEstimate
         this.phoneForwardDeg = phoneForwardDeg
         this.compassHeadingDeg = compassHeadingDeg
         this.compassConfident = compassConfident
-        this.targetLetter = targetLetter
-        val m = estimate?.aroundMeters ?: estimate?.meters ?: gpsGuide?.meters
-        if (m != null && m.isFinite()) {
-            val wanted = max(2.0, m * 1.25)
-            rangeMeters = niceRange(wanted)
+
+        val focus = peerMarks.firstOrNull { it.selected }
+        val allRels = peerMarks.mapNotNull { it.rel }
+        val acousticClose = focus?.acoustic?.locked == true
+        if (allRels.isNotEmpty()) {
+            rangeMeters = GeoRelate.chooseRadarRange(
+                allRelations = allRels,
+                focusRel = focus?.rel,
+                lastRange = rangeMeters,
+                acousticClose = acousticClose,
+            )
+        } else if (focus?.acoustic?.distM != null && focus.acoustic.distM.isFinite()) {
+            rangeMeters = GeoRelate.niceRange(focus.acoustic.distM * 1.25, least = 5.0)
         }
         invalidate()
     }
 
-    private fun ensureDialShader(cx: Float, cy: Float, radius: Float) {
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_UP) {
+            val hitRadiusPx = 28f * resources.displayMetrics.density
+            var bestId: String? = null
+            var bestDist = hitRadiusPx
+            for (i in 0 until drawnDotCount) {
+                val d = drawnDots[i]
+                val dist = hypot(event.x - d.x, event.y - d.y)
+                if (dist <= bestDist) {
+                    bestDist = dist
+                    bestId = d.id
+                }
+            }
+            if (bestId != null) {
+                onPeerTapped?.invoke(bestId)
+                performClick()
+                return true
+            }
+        }
+        return event.action == MotionEvent.ACTION_DOWN || super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    private fun ensureDialGeometry(cx: Float, cy: Float, radius: Float) {
         if (cx == lastShaderCx && cy == lastShaderCy && radius == lastShaderRadius) return
         lastShaderCx = cx
         lastShaderCy = cy
         lastShaderRadius = radius
+        dialClipPath.reset()
+        dialClipPath.addCircle(cx, cy, radius, Path.Direction.CW)
         bgPaint.shader = RadialGradient(
             cx,
             cy,
@@ -239,17 +308,16 @@ class RadarView @JvmOverloads constructor(
         val radius = min(cx, cy) * 0.90f
         if (radius <= 20f) return
 
-        ensureDialShader(cx, cy, radius)
+        ensureDialGeometry(cx, cy, radius)
+        drawnDotCount = 0
 
-        // Base gradient disc & concentric reference rings
+        // 1) Base gradient disc & concentric reference rings
         canvas.drawCircle(cx, cy, radius, bgPaint)
         canvas.drawCircle(cx, cy, radius * 0.25f, subtleRingPaint)
         canvas.drawCircle(cx, cy, radius * 0.50f, ringPaint)
         canvas.drawCircle(cx, cy, radius * 0.75f, subtleRingPaint)
-        // Subtle crosshairs
         canvas.drawLine(cx - radius * 0.96f, cy, cx + radius * 0.96f, cy, subtleRingPaint)
         canvas.drawLine(cx, cy - radius * 0.96f, cx, cy + radius * 0.96f, subtleRingPaint)
-        // Outer precision bezel
         canvas.drawCircle(cx, cy, radius, bezelPaint)
 
         // Fixed 12-o'clock forward lubber mark
@@ -262,76 +330,166 @@ class RadarView @JvmOverloads constructor(
         path.close()
         canvas.drawPath(path, lubberPaint)
 
-        // Rotating 360° compass bezel ticks & E/S/W cardinal labels
-        val heading = compassHeadingDeg ?: gpsGuide?.phoneNorthDeg
-        if (heading != null && heading.isFinite()) {
-            drawCompassBezel(canvas, cx, cy, radius, heading, compassConfident)
+        val heading = compassHeadingDeg
+        val headingValid = heading != null && heading.isFinite()
+        if (headingValid) {
+            drawCompassBezel(canvas, cx, cy, radius, heading!!, compassConfident)
         }
 
-        // Range labels along lower axis
-        labelPaint.textSize = radius * 0.072f
-        canvas.drawText(formatScale(rangeMeters / 2.0), cx, cy + radius * 0.5f - 8f, labelPaint)
-        canvas.drawText(formatScale(rangeMeters), cx, cy + radius * 0.94f - 6f, labelPaint)
+        // Range labels in Traditional Chinese matching Web
+        labelPaint.textSize = radius * 0.070f
+        canvas.drawText(GeoRelate.formatScaleLabel(rangeMeters / 2.0), cx, cy + radius * 0.5f - 8f, labelPaint)
+        canvas.drawText(GeoRelate.formatScaleLabel(rangeMeters), cx, cy + radius * 0.94f - 6f, labelPaint)
 
-        val est = estimate
+        // 2) Clipped GPS accuracy blur circles for ALL endpoints simultaneously
+        canvas.save()
+        canvas.clipPath(dialClipPath)
+        for (m in marks) {
+            val rel = m.rel ?: continue
+            if (rel.mode == GeoRelate.Mode.RING) continue
+            val angleDeg = OrientationHistory.norm360(rel.bearingDeg - (heading ?: 0.0))
+            val rad = angleDeg * PI / 180.0
+            val distPx = ((rel.distM / rangeMeters) * radius).toFloat()
+            val bx = cx + distPx * sin(rad).toFloat()
+            val by = cy - distPx * cos(rad).toFloat()
+            val blurR = ((rel.radiusM / rangeMeters) * radius).toFloat().coerceAtLeast(10f)
+            val baseColor = if (m.stale) Color.parseColor("#8B978F") else m.color
+            val fillAlpha = if (m.selected) 44 else 24
+            val strokeAlpha = if (m.selected) 130 else 72
+            blurFillPaint.color = withAlpha(baseColor, fillAlpha)
+            blurStrokePaint.color = withAlpha(baseColor, strokeAlpha)
+            canvas.drawCircle(bx, by, blurR, blurFillPaint)
+            canvas.drawCircle(bx, by, blurR, blurStrokePaint)
+        }
+        canvas.restore()
+
+        // 3) Live 360° dual-mic probability heatmap around outer rim (when actively listening)
+        val est = liveHeatmapEstimate
         val showHeatmap = est != null &&
             est.coneCount > 0 &&
             (est.locked || (est.axisSpreadDeg >= 30.0 && est.rawErrorDeg <= 45))
         if (showHeatmap) {
-            // 1) Draw 360° live probability heatmap around outer band
             val bandRadius = radius * 0.91f
             heatPaint.strokeWidth = radius * 0.085f
             heatRect.set(cx - bandRadius, cy - bandRadius, cx + bandRadius, cy + bandRadius)
             val step = DualMicDirectionSolver.STEP_DEG.toFloat()
-            for (i in est.heatmap.indices) {
+            for (i in est!!.heatmap.indices) {
                 val p = est.heatmap[i].coerceIn(0f, 1f)
                 if (p < 0.08f) continue
                 val intensity = p.pow(1.4f)
                 val alpha = (intensity * 225f).toInt().coerceIn(15, 230)
                 heatPaint.color = if (est.locked) {
-                    Color.argb(alpha, 52, 211, 153) // Emerald when locked
+                    Color.argb(alpha, 52, 211, 153)
                 } else {
-                    Color.argb(alpha, 56, 189, 248) // Cyan when converging / bimodal
+                    Color.argb(alpha, 56, 189, 248)
                 }
                 val relDeg = OrientationHistory.norm360(i * step - phoneForwardDeg).toFloat()
-                // Android canvas arc: 0° = 3 o'clock (East), clockwise; our 0° = 12 o'clock (Forward)
                 val startCanvasDeg = relDeg - 90f - step / 2f
                 canvas.drawArc(heatRect, startCanvasDeg, step + 0.6f, false, heatPaint)
             }
         }
 
-        // 2) Distance ring & pointer (acoustic locked emerald > GPS amber fallback)
-        val gps = gpsGuide
-        val distM = est?.aroundMeters ?: est?.meters ?: gps?.meters
-        val distR = if (distM != null && distM.isFinite()) {
-            (min(distM / rangeMeters, 1.0) * radius * 0.84).toFloat().coerceAtLeast(radius * 0.16f)
-        } else {
-            radius * 0.64f
-        }
-
-        if (est != null && est.locked) {
-            val relDeg = OrientationHistory.norm360(est.azimuthDeg - phoneForwardDeg).toFloat()
-            drawPointer(canvas, cx, cy, radius, distR, relDeg, est.errorDeg.toFloat().coerceIn(4f, 60f), wedgePaint, arrowPaint, dotPaint)
-        } else if (gps != null && gps.meters.isFinite()) {
-            if (gps.compassValid && gps.errDeg < 80.0) {
-                val relGps = OrientationHistory.norm360(gps.bearingDeg - gps.phoneNorthDeg).toFloat()
-                drawPointer(canvas, cx, cy, radius, distR, relGps, gps.errDeg.toFloat().coerceIn(6f, 75f), gpsWedgePaint, gpsArrowPaint, gpsDotPaint)
+        // 4) Pointer / Wedge for the selected target (Live Acoustic > Retained Acoustic Ghost > GPS Relation)
+        val focus = marks.firstOrNull { it.selected }
+        if (focus != null) {
+            val ac = focus.acoustic
+            if (ac != null && ac.locked && !ac.retained) {
+                val relDeg = OrientationHistory.norm360(ac.azimuthDeg - phoneForwardDeg).toFloat()
+                val distR = acousticPointerRadius(ac.distM ?: focus.rel?.distM, radius)
+                drawAcousticPointer(
+                    canvas = canvas,
+                    cx = cx,
+                    cy = cy,
+                    radius = radius,
+                    distR = distR,
+                    relDeg = relDeg,
+                    errDeg = ac.errorDeg.toFloat().coerceIn(4f, 60f),
+                    retained = false,
+                    letter = focus.letter,
+                    drawDot = focus.rel == null,
+                )
             } else {
-                // Inside GPS accuracy circle or compass unstable -> dashed amber distance ring
-                canvas.drawCircle(cx, cy, distR, gpsRingPaint)
+                // Draw GPS pointer first if applicable
+                val rel = focus.rel
+                if (rel != null && (headingValid || rel.mode == GeoRelate.Mode.RING)) {
+                    drawGpsPointer(canvas, cx, cy, radius, focus, rel, heading ?: 0.0)
+                }
+                // Overlay muted retained acoustic ghost direction after stopping sound so direction stays visible!
+                if (ac != null && ac.retained) {
+                    val relDeg = OrientationHistory.norm360(ac.azimuthDeg - phoneForwardDeg).toFloat()
+                    val distR = acousticPointerRadius(ac.distM ?: focus.rel?.distM, radius)
+                    drawAcousticPointer(
+                        canvas = canvas,
+                        cx = cx,
+                        cy = cy,
+                        radius = radius,
+                        distR = distR,
+                        relDeg = relDeg,
+                        errDeg = ac.errorDeg.toFloat().coerceIn(6f, 65f),
+                        retained = true,
+                        letter = focus.letter,
+                        drawDot = focus.rel == null,
+                    )
+                }
             }
-        } else if (distM != null) {
-            // Distance known, direction still converging -> dashed ring
-            canvas.drawCircle(cx, cy, distR, distRingPaint)
         }
 
-        // 3) Red North arrow + upright "N" marker on compass rim (always rendered above heatmap/pointer)
-        if (heading != null && heading.isFinite()) {
-            drawNorthMarker(canvas, cx, cy, radius, heading, compassConfident)
+        // 5) Draw ALL peer dots (non-selected first, selected on top)
+        for (pass in 0..1) {
+            val wantSelected = pass == 1
+            for (m in marks) {
+                if (m.selected != wantSelected) continue
+                val ac = m.acoustic
+                val rel = m.rel
+                // If selected peer is live acoustic locked, draw its emerald dot along the acoustic vector!
+                if (m.selected && ac != null && ac.locked && !ac.retained) {
+                    val relDeg = OrientationHistory.norm360(ac.azimuthDeg - phoneForwardDeg)
+                    val distR = acousticPointerRadius(ac.distM ?: rel?.distM, radius)
+                    val rad = relDeg * PI / 180.0
+                    val tx = cx + distR * sin(rad).toFloat()
+                    val ty = cy - distR * cos(rad).toFloat()
+                    drawPeerDot(
+                        canvas = canvas,
+                        id = m.id,
+                        x = tx,
+                        y = ty,
+                        radius = radius,
+                        letter = m.letter,
+                        color = Color.parseColor("#10B981"),
+                        selected = true,
+                        hollowDashed = false,
+                    )
+                    continue
+                }
+                if (rel == null || rel.mode == GeoRelate.Mode.RING) continue
+                val angleDeg = OrientationHistory.norm360(rel.bearingDeg - (heading ?: 0.0))
+                val clampedR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.94).toFloat()
+                val rad = angleDeg * PI / 180.0
+                val tx = cx + clampedR * sin(rad).toFloat()
+                val ty = cy - clampedR * cos(rad).toFloat()
+                val vague = rel.mode == GeoRelate.Mode.NEAR && rel.radiusM > GeoRelate.POOR_ACC_M
+                val dotColor = if (m.stale) Color.parseColor("#8B978F") else m.color
+                drawPeerDot(
+                    canvas = canvas,
+                    id = m.id,
+                    x = tx,
+                    y = ty,
+                    radius = radius,
+                    letter = m.letter,
+                    color = dotColor,
+                    selected = m.selected,
+                    hollowDashed = m.stale || vague,
+                )
+            }
         }
 
-        // 4) Center "me" glowing chevron pointing straight up (phone top edge)
-        val s = radius * 0.082f
+        // 6) Red North arrow + upright "N" marker on compass rim (always above heatmap/dots)
+        if (headingValid) {
+            drawNorthMarker(canvas, cx, cy, radius, heading!!, compassConfident)
+        }
+
+        // 7) Center "me" glowing chevron pointing straight up (phone top edge)
+        val s = radius * 0.080f
         canvas.drawCircle(cx, cy, s * 1.65f, meGlowPaint)
         path.reset()
         path.moveTo(cx, cy - s * 1.25f)
@@ -340,6 +498,171 @@ class RadarView @JvmOverloads constructor(
         path.lineTo(cx - s * 0.85f, cy + s * 0.92f)
         path.close()
         canvas.drawPath(path, mePaint)
+    }
+
+    private fun acousticPointerRadius(distM: Double?, radius: Float): Float {
+        return if (distM != null && distM.isFinite()) {
+            (min(distM / rangeMeters, 1.0) * radius * 0.84).toFloat().coerceAtLeast(radius * 0.28f)
+        } else {
+            radius * 0.68f
+        }
+    }
+
+    private fun drawGpsPointer(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        mark: PeerMark,
+        rel: GeoRelate.Relation,
+        headingDeg: Double,
+    ) {
+        val color = if (mark.stale || rel.isOld) Color.parseColor("#8B978F") else mark.color
+        val relDeg = OrientationHistory.norm360(rel.bearingDeg - headingDeg).toFloat()
+        val distR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.94).toFloat()
+        when (rel.mode) {
+            GeoRelate.Mode.RING -> {
+                distRingPaint.color = color
+                canvas.drawCircle(cx, cy, distR.coerceAtLeast(radius * 0.16f), distRingPaint)
+            }
+            GeoRelate.Mode.SECTOR -> {
+                val spread = rel.spreadDeg.toFloat().coerceIn(5f, 89f)
+                wedgePaint.color = withAlpha(color, 58)
+                val wedgeR = radius * 0.92f
+                wedgeRect.set(cx - wedgeR, cy - wedgeR, cx + wedgeR, cy + wedgeR)
+                canvas.drawArc(wedgeRect, relDeg - 90f - spread, spread * 2f, true, wedgePaint)
+            }
+            GeoRelate.Mode.ARROW -> {
+                if (distR > radius * 0.28f) {
+                    arrowPaint.color = color
+                    drawArrowShaft(canvas, cx, cy, radius, distR, relDeg, arrowPaint, arrowPaint)
+                }
+            }
+            GeoRelate.Mode.NEAR -> Unit // Blur circle + dot already convey proximity cleanly
+        }
+    }
+
+    private fun drawAcousticPointer(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        distR: Float,
+        relDeg: Float,
+        errDeg: Float,
+        retained: Boolean,
+        letter: String,
+        drawDot: Boolean,
+    ) {
+        val wedgeR = radius * 0.86f
+        wedgeRect.set(cx - wedgeR, cy - wedgeR, cx + wedgeR, cy + wedgeR)
+        wedgePaint.color = if (retained) Color.argb(38, 94, 234, 212) else Color.argb(68, 52, 211, 153)
+        canvas.drawArc(wedgeRect, relDeg - 90f - errDeg, errDeg * 2f, true, wedgePaint)
+
+        if (distR > radius * 0.24f) {
+            if (retained) {
+                drawArrowShaft(canvas, cx, cy, radius, distR, relDeg, ghostArrowPaint, ghostHeadPaint)
+            } else {
+                arrowPaint.color = Color.parseColor("#34D399")
+                drawArrowShaft(canvas, cx, cy, radius, distR, relDeg, arrowPaint, arrowPaint)
+            }
+        }
+
+        if (drawDot && retained) {
+            val rad = relDeg * PI / 180.0
+            val tx = cx + distR * sin(rad).toFloat()
+            val ty = cy - distR * cos(rad).toFloat()
+            drawPeerDot(
+                canvas = canvas,
+                id = "",
+                x = tx,
+                y = ty,
+                radius = radius,
+                letter = letter,
+                color = Color.parseColor("#5EEAD4"),
+                selected = false,
+                hollowDashed = true,
+            )
+        }
+    }
+
+    private fun drawArrowShaft(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        distR: Float,
+        relDeg: Float,
+        shaftPaint: Paint,
+        headPaint: Paint,
+    ) {
+        val rad = relDeg * PI / 180.0
+        val sinA = sin(rad).toFloat()
+        val cosA = cos(rad).toFloat()
+        val startR = radius * 0.15f
+        val tipR = distR - radius * 0.115f
+        if (tipR <= startR) return
+        val sx = cx + startR * sinA
+        val sy = cy - startR * cosA
+        val ex = cx + tipR * sinA
+        val ey = cy - tipR * cosA
+        canvas.drawLine(sx, sy, ex, ey, shaftPaint)
+
+        val headLen = radius * 0.088f
+        val wingDeg = 28.0 * PI / 180.0
+        val lx = ex - headLen * sin(rad - wingDeg).toFloat()
+        val ly = ey + headLen * cos(rad - wingDeg).toFloat()
+        val rx = ex - headLen * sin(rad + wingDeg).toFloat()
+        val ry = ey + headLen * cos(rad + wingDeg).toFloat()
+        canvas.drawLine(lx, ly, ex, ey, headPaint)
+        canvas.drawLine(rx, ry, ex, ey, headPaint)
+    }
+
+    private fun drawPeerDot(
+        canvas: Canvas,
+        id: String,
+        x: Float,
+        y: Float,
+        radius: Float,
+        letter: String,
+        color: Int,
+        selected: Boolean,
+        hollowDashed: Boolean,
+    ) {
+        val dotR = radius * (if (selected) 0.086f else 0.072f)
+        if (id.isNotEmpty()) {
+            if (drawnDotCount < drawnDots.size) {
+                drawnDots[drawnDotCount].apply {
+                    this.id = id
+                    this.x = x
+                    this.y = y
+                }
+            } else {
+                drawnDots.add(DrawnDot(id, x, y))
+            }
+            drawnDotCount++
+        }
+
+        if (selected) {
+            selectedRingPaint.color = withAlpha(color, 175)
+            canvas.drawCircle(x, y, dotR + 7f, selectedRingPaint)
+        }
+        canvas.drawCircle(x, y, dotR + 3.5f, dotHaloPaint)
+        if (hollowDashed) {
+            dotFillPaint.color = Color.parseColor("#111A15")
+            canvas.drawCircle(x, y, dotR, dotFillPaint)
+            dotDashedBorderPaint.color = color
+            canvas.drawCircle(x, y, dotR, dotDashedBorderPaint)
+            letterPaint.color = color
+        } else {
+            dotFillPaint.color = color
+            canvas.drawCircle(x, y, dotR, dotFillPaint)
+            canvas.drawCircle(x, y, dotR, dotBorderPaint)
+            letterPaint.color = Color.WHITE
+        }
+        letterPaint.textSize = dotR * 1.12f
+        val textOffset = (letterPaint.descent() + letterPaint.ascent()) / 2f
+        canvas.drawText(letter, x, y - textOffset, letterPaint)
     }
 
     private fun drawCompassBezel(
@@ -363,7 +686,7 @@ class RadarView @JvmOverloads constructor(
         val cardinalR = radius * 0.815f
 
         for (deg in 0 until 360 step 10) {
-            if (deg == 0) continue // Reserved for hero red North arrow
+            if (deg == 0) continue
             val rad = (deg - phoneHeadingDeg) * PI / 180.0
             val sinA = sin(rad).toFloat()
             val cosA = cos(rad).toFloat()
@@ -401,12 +724,10 @@ class RadarView @JvmOverloads constructor(
         phoneHeadingDeg: Double,
         confident: Boolean,
     ) {
-        // North (0°) relative to phone top edge (12 o'clock)
         val relNorthDeg = OrientationHistory.norm360(-phoneHeadingDeg)
         val rad = relNorthDeg * PI / 180.0
         val sinN = sin(rad).toFloat()
         val cosN = cos(rad).toFloat()
-        // Perpendicular unit vector (clockwise tangent)
         val perpX = cosN
         val perpY = sinN
 
@@ -415,7 +736,6 @@ class RadarView @JvmOverloads constructor(
         northTextPaint.alpha = alpha
         northBadgeStrokePaint.alpha = if (confident) 180 else 95
 
-        // Crisp red triangle arrow pointing outward at North on the compass rim
         val tipR = radius * 1.065f
         val baseR = radius * 0.915f
         val halfW = radius * 0.056f
@@ -431,7 +751,6 @@ class RadarView @JvmOverloads constructor(
         path.close()
         canvas.drawPath(path, northArrowPaint)
 
-        // Upright bold red "N" badge right inside the North arrow
         val labelR = radius * 0.80f
         val lx = cx + labelR * sinN
         val ly = cy - labelR * cosN
@@ -443,73 +762,6 @@ class RadarView @JvmOverloads constructor(
         canvas.drawText("N", lx, ly - textOffset, northTextPaint)
     }
 
-    private fun drawPointer(
-        canvas: Canvas,
-        cx: Float,
-        cy: Float,
-        radius: Float,
-        distR: Float,
-        relDeg: Float,
-        errDeg: Float,
-        wPaint: Paint,
-        aPaint: Paint,
-        dPaint: Paint,
-    ) {
-        val wedgeR = radius * 0.85f
-        wedgeRect.set(cx - wedgeR, cy - wedgeR, cx + wedgeR, cy + wedgeR)
-        canvas.drawArc(wedgeRect, relDeg - 90f - errDeg, errDeg * 2f, true, wPaint)
-
-        val rad = relDeg * PI / 180.0
-        val sinA = sin(rad).toFloat()
-        val cosA = cos(rad).toFloat()
-        val tx = cx + distR * sinA
-        val ty = cy - distR * cosA
-
-        if (distR > radius * 0.28f) {
-            val startR = radius * 0.15f
-            val tipR = distR - radius * 0.115f
-            val sx = cx + startR * sinA
-            val sy = cy - startR * cosA
-            val ex = cx + tipR * sinA
-            val ey = cy - tipR * cosA
-            canvas.drawLine(sx, sy, ex, ey, aPaint)
-
-            val headLen = radius * 0.09f
-            val wingDeg = 28.0 * PI / 180.0
-            val lx = ex - headLen * sin(rad - wingDeg).toFloat()
-            val ly = ey + headLen * cos(rad - wingDeg).toFloat()
-            val rx = ex - headLen * sin(rad + wingDeg).toFloat()
-            val ry = ey + headLen * cos(rad + wingDeg).toFloat()
-            canvas.drawLine(lx, ly, ex, ey, aPaint)
-            canvas.drawLine(rx, ry, ex, ey, aPaint)
-        }
-
-        val dotR = radius * 0.088f
-        canvas.drawCircle(tx, ty, dotR + 5f, dotHaloPaint)
-        canvas.drawCircle(tx, ty, dotR, dPaint)
-        canvas.drawCircle(tx, ty, dotR, dotBorderPaint)
-        letterPaint.textSize = dotR * 1.12f
-        val textOffset = (letterPaint.descent() + letterPaint.ascent()) / 2f
-        canvas.drawText(targetLetter, tx, ty - textOffset, letterPaint)
-    }
-
-    private fun niceRange(m: Double): Double = when {
-        m <= 3.0 -> 3.0
-        m <= 5.0 -> 5.0
-        m <= 10.0 -> 10.0
-        m <= 20.0 -> 20.0
-        m <= 50.0 -> 50.0
-        m <= 100.0 -> 100.0
-        m <= 200.0 -> 200.0
-        m <= 500.0 -> 500.0
-        m <= 1000.0 -> 1000.0
-        m <= 2000.0 -> 2000.0
-        else -> 5000.0
-    }
-
-    private fun formatScale(m: Double): String = when {
-        m >= 1000.0 -> if (m % 1000.0 == 0.0) "${(m / 1000.0).toInt()} km" else String.format("%.1f km", m / 1000.0)
-        m < 10.0 && m % 1.0 != 0.0 -> String.format("%.1f m", m)
-        else -> "${m.toInt()} m"
-    }
+    private fun withAlpha(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 }

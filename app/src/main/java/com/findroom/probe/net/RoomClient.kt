@@ -71,7 +71,7 @@ class RoomClient(
     @Volatile private var heardAt = 0L
     @Volatile private var currentPos: PeerPos? = null
     @Volatile private var currentAway: Boolean = false
-    @Volatile private var currentBeacon: Boolean = false
+    @Volatile private var currentBeacon: String? = null // null, "called", "self"
     @Volatile private var lastPosSentMs: Long = 0L
     private var retries = 0
     private var pinger: ScheduledFuture<*>? = null
@@ -109,7 +109,13 @@ class RoomClient(
         sendState(away = away, beacon = currentBeacon)
     }
 
-    fun sendState(away: Boolean = currentAway, beacon: Boolean = currentBeacon) {
+    /** Update local flash beacon state (`null`, `"called"`, or `"self"`). */
+    fun setBeacon(beacon: String?) {
+        currentBeacon = beacon
+        sendState(away = currentAway, beacon = beacon)
+    }
+
+    fun sendState(away: Boolean = currentAway, beacon: String? = currentBeacon) {
         currentAway = away
         currentBeacon = beacon
         val socket = ws ?: return
@@ -154,11 +160,13 @@ class RoomClient(
         client.dispatcher.executorService.shutdown()
     }
 
-    private fun buildStateJson(away: Boolean = currentAway, beacon: Boolean = currentBeacon): JSONObject =
+    private fun buildStateJson(away: Boolean = currentAway, beacon: String? = currentBeacon): JSONObject =
         JSONObject().apply {
             put("name", myName)
             put("away", away)
-            put("beacon", beacon)
+            put("beacon", beacon ?: false)
+            put("flashCode", true)
+            put("steady", false)
             put("app", true)
             put("soundOk", true)
             val p = if (away) null else currentPos

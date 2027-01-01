@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -41,6 +42,8 @@ import com.findroom.probe.dsp.RangingEngine
 import com.findroom.probe.fusion.AutoBeaconController
 import com.findroom.probe.fusion.CompassOffsetTracker
 import com.findroom.probe.fusion.DualMicDirectionSolver
+import com.findroom.probe.fusion.FlashBeaconController
+import com.findroom.probe.fusion.GeoRelate
 import com.findroom.probe.fusion.LocalGpsTracker
 import com.findroom.probe.fusion.OrientationHistory
 import com.findroom.probe.fusion.SoundLockController
@@ -48,6 +51,7 @@ import com.findroom.probe.fusion.StepMonitor
 import com.findroom.probe.net.RoomClient
 import com.findroom.probe.ui.QrScannerDialog
 import com.findroom.probe.ui.RadarView
+import com.findroom.probe.ui.TorchFlashEngine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -72,7 +76,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.7.3-rendezvous"
+        private const val APP_VERSION = "1.8.0-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -102,9 +106,21 @@ class MainActivity : AppCompatActivity() {
         val aimChecks: MutableList<JSONObject> = mutableListOf(),
     )
 
+    private data class RetainedAcoustic(
+        val azimuthDeg: Double,
+        val errorDeg: Int,
+        val stoppedAtMs: Long,
+        val lastHeardMs: Long,
+        val distM: Double?,
+    )
+
     private lateinit var panelJoin: View
     private lateinit var panelRoom: View
     private lateinit var panelDev: View
+    private lateinit var panelFlashOverlay: View
+    private lateinit var txtFlashTitle: TextView
+    private lateinit var txtFlashCountdown: TextView
+    private lateinit var btnFlashStop: MaterialButton
     private lateinit var btnLeave: MaterialButton
     private lateinit var cardPeerPicker: View
     private lateinit var editInvite: EditText
@@ -129,12 +145,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var orientation: OrientationHistory
     private lateinit var stepMonitor: StepMonitor
     private lateinit var gpsTracker: LocalGpsTracker
+    private lateinit var torchFlashEngine: TorchFlashEngine
     private val solver = DualMicDirectionSolver(baselineCm = BASELINE_CM)
     private val lockController = SoundLockController()
     private val autoBeacon = AutoBeaconController()
     private val compassTracker = CompassOffsetTracker()
+    private val flashController = FlashBeaconController()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val expLog = ArrayDeque<JSONObject>(MAX_LOG)
+
+    private var flashPromptDialog: BottomSheetDialog? = null
+    private var flashPromptPeerId: String? = null
+    private var lastBeaconUiKey: String = ""
+    private val peerColors = HashMap<String, Int>()
+    private val retainedAcousticByPeer = HashMap<String, RetainedAcoustic>()
 
     private var room: SecureRoom? = null
     private var client: RoomClient? = null
@@ -237,6 +261,10 @@ class MainActivity : AppCompatActivity() {
         panelJoin = findViewById(R.id.panelJoin)
         panelRoom = findViewById(R.id.panelRoom)
         panelDev = findViewById(R.id.panelDev)
+        panelFlashOverlay = findViewById(R.id.panelFlashOverlay)
+        txtFlashTitle = findViewById(R.id.txtFlashTitle)
+        txtFlashCountdown = findViewById(R.id.txtFlashCountdown)
+        btnFlashStop = findViewById(R.id.btnFlashStop)
         btnLeave = findViewById(R.id.btnLeave)
         cardPeerPicker = findViewById(R.id.cardPeerPicker)
         editInvite = findViewById(R.id.editInvite)
@@ -258,11 +286,38 @@ class MainActivity : AppCompatActivity() {
         txtToast = findViewById(R.id.txtToast)
         txtDevToast = findViewById(R.id.txtDevToast)
 
+        torchFlashEngine = TorchFlashEngine(
+            context = this,
+            overlayView = panelFlashOverlay,
+            titleView = txtFlashTitle,
+            countdownView = txtFlashCountdown,
+            onAutoExpired = {
+                if (flashController.stopFlash()) {
+                    client?.setBeacon(null)
+                    showToast("閃光發聲 30 秒已自動停止")
+                }
+            },
+        )
+        btnFlashStop.setOnClickListener { stopLocalFlash() }
+        radarView.onPeerTapped = { tappedId ->
+            val chosen = peers.firstOrNull { it.id == tappedId }
+            if (chosen != null && chosen.id != selectedPeerId) {
+                selectTargetPeer(chosen)
+                hapticClick()
+            } else if (chosen != null) {
+                userSelectedPeer = true
+                leftSelectedPeerName = null
+                renderPeerBar()
+            }
+        }
+
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (panelDev.visibility == View.VISIBLE) {
+                    if (panelFlashOverlay.visibility == View.VISIBLE) {
+                        stopLocalFlash()
+                    } else if (panelDev.visibility == View.VISIBLE) {
                         panelDev.visibility = View.GONE
                     } else {
                         isEnabled = false
@@ -372,8 +427,9 @@ class MainActivity : AppCompatActivity() {
                 firstLockMs = null
                 heardSlots = 0
                 expectedSlots = 0
-                lastEstimate = solver.estimate(seekStartedMs)
-                showToast("已重置方向與收訊計數，可重新量測。")
+                lastEstimate = if (seekPhase == "idle") null else solver.estimate(seekStartedMs)
+                selectedPeerId?.let { retainedAcousticByPeer.remove(it) }
+                showToast(if (seekPhase == "idle") "已清除保留的聲音方向。" else "已重置方向與收訊計數，可重新量測。")
             }
         }
         btnBeacon.setOnClickListener { togglePeerBeacon() }
@@ -406,6 +462,12 @@ class MainActivity : AppCompatActivity() {
         // Re-arm auto-trigger before stopping so returning to foreground within 50 m resumes seamlessly (#30)
         seekPartnerId?.let { if (seekPhase != "idle") autoBeacon.onAppBackgrounded(it) }
         stopSeeking(notifyPeer = true, userInitiated = false)
+        // #40: backgrounded mid-prompt -> reply timeout and close; active flash -> stop torch; waiting outgoing -> withdraw
+        flashController.cancelOutgoingIfWaiting(System.currentTimeMillis())?.let { waitingId ->
+            client?.sendMessage(waitingId, JSONObject().put("kind", "hush").put("mine", true))
+        }
+        dismissIncomingFlashPrompt(sendTimeout = true)
+        stopLocalFlash()
         gpsTracker.stop()
         if (room != null) {
             // Stop sharing location immediately when backgrounded (PR 9 rule)
@@ -417,6 +479,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        dismissIncomingFlashPrompt(sendTimeout = false)
+        torchFlashEngine.stop()
         stopSeeking(notifyPeer = true)
         client?.leaveAndClose()
     }
@@ -487,6 +551,10 @@ class MainActivity : AppCompatActivity() {
         solver.reset()
         autoBeacon.reset()
         compassTracker.reset()
+        flashController.reset()
+        peerColors.clear()
+        retainedAcousticByPeer.clear()
+        lastBeaconUiKey = ""
         userSelectedPeer = false
         leftSelectedPeerName = null
         lastAdoptedConeMs = 0L
@@ -561,6 +629,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         for (p in newPeers) {
                             autoBeacon.onPeerAwayState(p.id, p.away)
+                            flashController.onPeerBeaconUpdated(p.id, p.beacon)
+                            colorForPeer(p.id)
                             val pos = p.pos ?: continue
                             if (lastPeerPosTime[p.id] == pos.fixTimeMs) continue
                             val local = gpsTracker.projectPeer(pos.lat, pos.lng, pos.accM, pos.fixTimeMs) ?: continue
@@ -590,6 +660,10 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPeerGone(peerId: String) {
                     runOnUiThread {
+                        peerColors.remove(peerId)
+                        retainedAcousticByPeer.remove(peerId)
+                        flashController.onPeerGone(peerId)
+                        if (flashPromptPeerId == peerId) dismissIncomingFlashPrompt(sendTimeout = false)
                         if (seekPartnerId == peerId) {
                             autoBeacon.onPeerEnded(peerId, System.currentTimeMillis())
                             stopSeeking(notifyPeer = false, userInitiated = false)
@@ -610,9 +684,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun leaveRoom() {
+        flashController.cancelOutgoingIfWaiting(System.currentTimeMillis())?.let { waitingId ->
+            client?.sendMessage(waitingId, JSONObject().put("kind", "hush").put("mine", true))
+        }
+        dismissIncomingFlashPrompt(sendTimeout = true)
+        stopLocalFlash()
         stopSeeking(notifyPeer = true, userInitiated = false)
         autoBeacon.reset()
         compassTracker.reset()
+        flashController.reset()
+        peerColors.clear()
+        retainedAcousticByPeer.clear()
+        lastBeaconUiKey = ""
         userSelectedPeer = false
         leftSelectedPeerName = null
         lastAdoptedConeMs = 0L
@@ -645,6 +728,15 @@ class MainActivity : AppCompatActivity() {
             else -> "定位取得中…"
         }
         txtRoomState.text = "$base · $locTag"
+    }
+
+    private fun colorForPeer(peerId: String): Int {
+        peerColors[peerId]?.let { return it }
+        val used = peerColors.values.toSet()
+        val picked = GeoRelate.PEER_COLORS.firstOrNull { it !in used }
+            ?: GeoRelate.PEER_COLORS[peerColors.size % GeoRelate.PEER_COLORS.size]
+        peerColors[peerId] = picked
+        return picked
     }
 
     private fun selectedPeer(): RoomClient.Peer? = peers.firstOrNull { it.id == selectedPeerId }
@@ -714,17 +806,19 @@ class MainActivity : AppCompatActivity() {
 
         for (p in currentPeers) {
             val isSelected = p.id == selectedPeerId
+            val pColor = colorForPeer(p.id)
             val kind = if (p.isApp) "App" else "網頁"
             val status = when {
                 !p.online -> "已斷線"
                 p.away -> "螢幕關閉／背景"
+                p.beacon != null -> "閃光發聲中"
                 p.isApp -> "暫僅支援找網頁"
                 p.soundOk -> "支援無聲找"
                 else -> "僅 GPS／閃光"
             }
             val peerFix = peerGpsFixes[p.id]
             val distStr = if (selfGps != null && peerFix != null) {
-                formatGpsDist(gpsTracker.origin.computeReference(selfGps, peerFix).gpsMeters)
+                GeoRelate.describeDistance(GeoRelate.relate(selfGps, peerFix, nowMs))
             } else {
                 null
             }
@@ -733,7 +827,7 @@ class MainActivity : AppCompatActivity() {
                 radius = dp(14).toFloat()
                 cardElevation = 0f
                 setCardBackgroundColor(if (isSelected) 0xFF123024.toInt() else 0xFF18241E.toInt())
-                strokeColor = if (isSelected) 0xFF10B981.toInt() else 0xFF24362C.toInt()
+                strokeColor = if (isSelected) pColor else 0xFF24362C.toInt()
                 strokeWidth = if (isSelected) dp(1.5f) else dp(1)
                 isClickable = true
                 isFocusable = true
@@ -759,11 +853,10 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 textSize = 15f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(if (isSelected) 0xFF042115.toInt() else 0xFF34D399.toInt())
+                setTextColor(0xFFFFFFFF.toInt())
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(if (isSelected) 0xFF10B981.toInt() else 0xFF123426.toInt())
-                    setStroke(dp(1), 0xFF10B981.toInt())
+                    setColor(pColor)
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
                     marginEnd = dp(12)
@@ -868,6 +961,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun selectTargetPeer(nextPeer: RoomClient.Peer) {
         val prevPeer = selectedPeer()
+        val nowMs = System.currentTimeMillis()
+        // #40 A: if we were waiting on an outgoing flash call to the old peer, withdraw it cleanly
+        if (prevPeer != null && prevPeer.id != nextPeer.id) {
+            flashController.cancelOutgoingIfWaiting(nowMs, onlyForPeerId = prevPeer.id)?.let { oldId ->
+                client?.sendMessage(oldId, JSONObject().put("kind", "hush").put("mine", true))
+            }
+        }
         val toStop = autoBeacon.planPeerSwitch(seekPhase, seekPartnerId, askId, nextPeer.id, compassTracker)
         if (toStop != null) {
             // Stop previous peer's sound session cleanly so displayed peer and active sound peer always match (#36)
@@ -892,10 +992,13 @@ class MainActivity : AppCompatActivity() {
         btnNextPeer.text = if (peers.size > 1) "切換 (${peers.size}) ▾" else "對象 ▾"
         if (p == null) {
             txtPeerAvatar.text = "?"
+            txtPeerAvatar.setTextColor(0xFF34D399.toInt())
+            txtPeerAvatar.setBackgroundResource(R.drawable.bg_avatar_circle)
             txtPeerInfo.text = "等待對方加入房間…"
             txtPeerSub.text = "請讓對方開著網頁在同一個房間"
             btnSoundFind.isEnabled = seekPhase != "idle"
             btnBeacon.isEnabled = false
+            updateBeaconButtonState(System.currentTimeMillis(), force = true)
             styleActionButtons()
             return
         }
@@ -903,25 +1006,84 @@ class MainActivity : AppCompatActivity() {
         val stateText = when {
             !p.online -> "已斷線"
             p.away -> "螢幕關閉／背景"
-            p.isApp -> "$kindTag · 暫僅支援找網頁端"
             p.beacon != null -> "$kindTag · 閃光發聲中"
+            p.isApp -> "$kindTag · 暫僅支援找網頁端"
             p.soundOk -> "$kindTag · 支援無聲找"
             else -> "$kindTag · 僅 GPS／閃光"
         }
         val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
         if (eligibleCount >= 2 && !userSelectedPeer && seekPhase == "idle") {
             txtPeerAvatar.text = "${peers.size}"
+            txtPeerAvatar.setTextColor(0xFF34D399.toInt())
+            txtPeerAvatar.setBackgroundResource(R.drawable.bg_avatar_circle)
             txtPeerInfo.text = "請選擇要找的對象"
-            txtPeerSub.text = "房內共有 ${peers.size} 位成員 · 點此展開清單"
+            txtPeerSub.text = "房內共有 ${peers.size} 位成員 · 點雷達或此處切換"
         } else {
+            val pColor = colorForPeer(p.id)
             txtPeerAvatar.text = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            txtPeerAvatar.setTextColor(0xFFFFFFFF.toInt())
+            txtPeerAvatar.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pColor)
+            }
             txtPeerInfo.text = p.name
             txtPeerSub.text = stateText
         }
         val canTalk = p.online && !p.away && (client?.isConnected() == true)
         btnSoundFind.isEnabled = seekPhase != "idle" || (canTalk && p.soundOk && !p.isApp)
-        btnBeacon.isEnabled = canTalk
-        btnBeacon.text = if (p.beacon == "called") "停閃光" else "閃光叫"
+        updateBeaconButtonState(System.currentTimeMillis(), force = true)
+        styleActionButtons()
+    }
+
+    private fun updateBeaconButtonState(nowMs: Long, force: Boolean = false) {
+        val p = selectedPeer()
+        val canTalk = p != null && p.online && !p.away && (client?.isConnected() == true)
+        val outStatus = if (p != null) flashController.outgoingStatus(p.id, nowMs) else FlashBeaconController.OutgoingStatus.IDLE
+        val label: String
+        val enabled: Boolean
+        when {
+            p == null || !canTalk -> {
+                label = "閃光叫"
+                enabled = false
+            }
+            p.beacon == "called" -> {
+                label = "停閃光"
+                enabled = true
+            }
+            p.beacon == "self" -> {
+                label = "對方閃光中"
+                enabled = false
+            }
+            outStatus == FlashBeaconController.OutgoingStatus.SENT -> {
+                label = "已送出…"
+                enabled = false
+            }
+            outStatus == FlashBeaconController.OutgoingStatus.ASKING -> {
+                label = "等對方允許"
+                enabled = false
+            }
+            outStatus == FlashBeaconController.OutgoingStatus.REFUSED -> {
+                label = "對方拒絕了"
+                enabled = false
+            }
+            outStatus == FlashBeaconController.OutgoingStatus.BUSY -> {
+                label = "對方正在忙"
+                enabled = true
+            }
+            outStatus == FlashBeaconController.OutgoingStatus.NO_REPLY -> {
+                label = "沒回應再試"
+                enabled = true
+            }
+            else -> {
+                label = "閃光叫"
+                enabled = true
+            }
+        }
+        val key = "$label|$enabled|${p?.beacon}|$outStatus"
+        if (!force && key == lastBeaconUiKey) return
+        lastBeaconUiKey = key
+        btnBeacon.text = label
+        btnBeacon.isEnabled = enabled
         styleActionButtons()
     }
 
@@ -1062,8 +1224,21 @@ class MainActivity : AppCompatActivity() {
         userInitiated: Boolean = false,
     ) {
         cancelSessionTimers()
+        val nowMs = System.currentTimeMillis()
         val partner = seekPartnerId
         val id = askId
+        // Retain last known acoustic direction so stopping sound never wipes the radar to blank!
+        val snapshot = lockController.heldEstimate
+            ?: lastEstimate?.takeIf { it.locked || (it.coneCount > 0 && it.rawErrorDeg <= 45) }
+        if (partner != null && snapshot != null) {
+            retainedAcousticByPeer[partner] = RetainedAcoustic(
+                azimuthDeg = snapshot.azimuthDeg,
+                errorDeg = snapshot.errorDeg,
+                stoppedAtMs = nowMs,
+                lastHeardMs = lastAdoptedConeMs.takeIf { it > 0L } ?: nowMs,
+                distM = snapshot.aroundMeters ?: snapshot.meters,
+            )
+        }
         if (userInitiated && partner != null) {
             autoBeacon.onUserStopped(partner)
         }
@@ -1089,9 +1264,6 @@ class MainActivity : AppCompatActivity() {
         lockController.reset()
         if (!keepDisplayedEstimate) {
             lastEstimate = null
-            txtBigDistance.text = "—"
-            txtBigDirection.text = "等待定位或按下方「用聲音找」"
-            txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
         }
         btnSoundFind.text = "用聲音找"
         btnResetSolver.text = "重置"
@@ -1110,9 +1282,55 @@ class MainActivity : AppCompatActivity() {
 
     private fun handlePeerMessage(fromId: String, senderName: String, body: JSONObject) {
         val kind = body.optString("kind")
-        if (kind == "sound-ask") {
-            handleIncomingSoundAsk(fromId, senderName, body)
-            return
+        val nowMs = System.currentTimeMillis()
+        // #40 A & B: flash beacon messages may arrive from any peer, so handle BEFORE `seekPartnerId` check!
+        when (kind) {
+            "call" -> {
+                handleIncomingFlashCall(fromId, senderName, body.optBoolean("more", false), nowMs)
+                return
+            }
+            "call-ask", "call-no" -> {
+                val why = if (kind == "call-no") body.optString("why", "refused") else null
+                if (flashController.onOutgoingCallReply(fromId, kind, why, nowMs)) {
+                    when {
+                        kind == "call-ask" -> showToast("已送出閃光請求，等 $senderName 按「允許」…")
+                        why == "refused" -> showToast("$senderName 拒絕了閃光發聲請求")
+                        why == "busy" -> showToast("$senderName 目前正在忙，請稍後再試")
+                        why == "timeout" -> showToast("$senderName 沒有回應閃光請求")
+                    }
+                    updateBeaconButtonState(nowMs, force = true)
+                }
+                return
+            }
+            "hush" -> {
+                val res = flashController.onIncomingHush(fromId, body.optBoolean("mine", false))
+                if (res.closedPrompt) dismissIncomingFlashPrompt(sendTimeout = false)
+                if (res.stoppedFlash) {
+                    torchFlashEngine.stop()
+                    client?.setBeacon(null)
+                    showToast("$senderName 已停止你的閃光發聲")
+                }
+                return
+            }
+            "tick" -> {
+                val t = body.optDouble("t", Double.NaN)
+                val passed = flashController.passedForTick(t, SystemClock.elapsedRealtime())
+                if (passed != null) {
+                    client?.sendMessage(
+                        fromId,
+                        JSONObject().apply {
+                            put("kind", "tock")
+                            put("t", t)
+                            put("passed", passed)
+                        },
+                    )
+                }
+                return
+            }
+            "sound-ask" -> {
+                handleIncomingSoundAsk(fromId, senderName, body)
+                return
+            }
         }
         if (fromId != seekPartnerId) return
 
@@ -2089,12 +2307,183 @@ class MainActivity : AppCompatActivity() {
 
     private fun togglePeerBeacon() {
         val peer = selectedPeer() ?: return
-        val kind = if (peer.beacon == "called") "hush" else "call"
-        client?.sendMessage(peer.id, JSONObject().put("kind", kind))
-        showToast(if (kind == "call") "已請 ${peer.name} 閃光發聲" else "已請對方停止閃光")
+        val nowMs = System.currentTimeMillis()
+        if (peer.beacon == "called") {
+            client?.sendMessage(peer.id, JSONObject().put("kind", "hush"))
+            showToast("已請 ${peer.name} 停止閃光")
+            return
+        }
+        val st = flashController.outgoingStatus(peer.id, nowMs)
+        if (st == FlashBeaconController.OutgoingStatus.SENT ||
+            st == FlashBeaconController.OutgoingStatus.ASKING ||
+            st == FlashBeaconController.OutgoingStatus.REFUSED
+        ) {
+            return
+        }
+        val sent = client?.sendMessage(peer.id, JSONObject().put("kind", "call").put("more", false)) == true
+        if (sent) {
+            flashController.onOutgoingCallSent(peer.id, nowMs, peerAlreadyFlashing = peer.beacon != null)
+            updateBeaconButtonState(nowMs, force = true)
+            showToast("已請 ${peer.name} 閃光發聲，等待回應…")
+        }
     }
 
-    // ---- 30 FPS Radar + Text + Haptic Feedback ----
+    private fun handleIncomingFlashCall(fromId: String, senderName: String, more: Boolean, nowMs: Long) {
+        when (val action = flashController.onIncomingCall(fromId, senderName, more, nowMs, isActivityResumed)) {
+            FlashBeaconController.IncomingCallAction.Ignore -> Unit
+            is FlashBeaconController.IncomingCallAction.ReplyCallNo -> {
+                client?.sendMessage(action.toId, JSONObject().put("kind", "call-no").put("why", action.why))
+            }
+            is FlashBeaconController.IncomingCallAction.ExtendedFlash -> {
+                torchFlashEngine.extend(action.title, action.untilMs)
+            }
+            is FlashBeaconController.IncomingCallAction.ShowPromptAndSendCallAsk -> {
+                client?.sendMessage(action.fromId, JSONObject().put("kind", "call-ask"))
+                if (!action.alreadyShowing) {
+                    showIncomingFlashPrompt(action.fromId, action.fromName)
+                }
+            }
+        }
+    }
+
+    private fun showIncomingFlashPrompt(fromId: String, fromName: String) {
+        dismissIncomingFlashPrompt(sendTimeout = false)
+        hapticClick()
+        val sheet = BottomSheetDialog(this)
+        flashPromptDialog = sheet
+        flashPromptPeerId = fromId
+        var decided = false
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(14), dp(20), dp(24))
+        }
+        val handle = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(3).toFloat()
+                setColor(0xFF3A5245.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(16)
+            }
+        }
+        root.addView(handle)
+
+        root.addView(
+            TextView(this).apply {
+                text = "${fromName}想請這支手機閃光發聲"
+                textSize = 19f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFFECF5F0.toInt())
+                gravity = Gravity.CENTER
+            },
+        )
+        root.addView(
+            TextView(this).apply {
+                text = "允許後，螢幕與背面手電筒會依識別節奏每秒閃 2–3 次並發出提示音與震動，讓對方找到你（30 秒自動停止，可隨時關閉）。對閃光敏感者請按「不要」。"
+                textSize = 13.5f
+                setTextColor(0xFF9AB3A4.toInt())
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(10); bottomMargin = dp(18) }
+            },
+        )
+
+        val btnAllow = MaterialButton(this).apply {
+            text = "允許，開始閃光發聲"
+            textSize = 15f
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = dp(14)
+            setTextColor(0xFF042115.toInt())
+            backgroundTintList = ColorStateList.valueOf(0xFF10B981.toInt())
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+            setOnClickListener {
+                decided = true
+                flashPromptDialog = null
+                flashPromptPeerId = null
+                sheet.dismiss()
+                val res = flashController.onUserAllowPrompt(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+                if (res != null) {
+                    // #40 B: stop active sound before starting flash beacon
+                    stopSeeking(notifyPeer = true, userInitiated = false)
+                    panelDev.visibility = View.GONE
+                    torchFlashEngine.start(res.flash.title, res.flash.startedAtMonoMs, res.flash.untilMs)
+                    client?.setBeacon("called")
+                }
+            }
+        }
+        root.addView(btnAllow)
+
+        val btnRefuse = MaterialButton(this).apply {
+            text = "不要"
+            textSize = 14.5f
+            isAllCaps = false
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = dp(14)
+            setTextColor(0xFFECF5F0.toInt())
+            backgroundTintList = ColorStateList.valueOf(0xFF18241E.toInt())
+            strokeColor = ColorStateList.valueOf(0xFF324A3C.toInt())
+            strokeWidth = dp(1)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
+                topMargin = dp(10)
+            }
+            setOnClickListener {
+                decided = true
+                flashPromptDialog = null
+                flashPromptPeerId = null
+                sheet.dismiss()
+                flashController.onUserRefusePrompt(System.currentTimeMillis())?.let { reply ->
+                    client?.sendMessage(reply.toId, JSONObject().put("kind", "call-no").put("why", reply.why))
+                }
+            }
+        }
+        root.addView(btnRefuse)
+
+        // Back key or tap outside counts as "不要" (#40 B)
+        sheet.setOnDismissListener {
+            if (!decided) {
+                flashPromptDialog = null
+                flashPromptPeerId = null
+                flashController.onUserRefusePrompt(System.currentTimeMillis())?.let { reply ->
+                    client?.sendMessage(reply.toId, JSONObject().put("kind", "call-no").put("why", reply.why))
+                }
+            }
+        }
+        sheet.setContentView(root)
+        sheet.show()
+    }
+
+    private fun dismissIncomingFlashPrompt(sendTimeout: Boolean) {
+        val dlg = flashPromptDialog
+        flashPromptDialog = null
+        flashPromptPeerId = null
+        if (dlg != null) {
+            dlg.setOnDismissListener(null)
+            runCatching { dlg.dismiss() }
+        }
+        if (sendTimeout) {
+            flashController.onPromptTimeoutOrBackground()?.let { reply ->
+                client?.sendMessage(reply.toId, JSONObject().put("kind", "call-no").put("why", reply.why))
+            }
+        }
+    }
+
+    private fun stopLocalFlash() {
+        torchFlashEngine.stop()
+        if (flashController.stopFlash()) {
+            client?.setBeacon(null)
+        }
+    }
+
+    // ---- 30 FPS Unified Multi-Peer Radar + Text + Haptic Feedback ----
 
     private fun refreshRadarFrame() {
         if (panelRoom.visibility != View.VISIBLE) return
@@ -2102,47 +2491,50 @@ class MainActivity : AppCompatActivity() {
         val fwd = pose?.forwardAzimuthDeg ?: 0.0
         val nowMs = System.currentTimeMillis()
         val targetPeer = peerById(seekPartnerId) ?: selectedPeer()
-        val letter = targetPeer?.name?.firstOrNull()?.toString() ?: "?"
+
+        // Check incoming flash prompt 30 s timeout & update outgoing flash button states
+        flashController.checkPromptTimeout(nowMs)?.let { reply ->
+            dismissIncomingFlashPrompt(sendTimeout = false)
+            client?.sendMessage(reply.toId, JSONObject().put("kind", "call-no").put("why", reply.why))
+        }
+        updateBeaconButtonState(nowMs)
 
         if (nowMs - lastRoomStateRefreshMs >= 1_000L) {
             lastRoomStateRefreshMs = nowMs
             renderRoomState()
         }
 
-        // Update magnetometer-vs-gyro stability tracker for both GPS compass & `sound-dir` broadcast
+        // Update magnetometer-vs-gyro stability tracker for GPS compass & `sound-dir` broadcast
         val mag = orientation.latestMagnetic
         val decl = gpsTracker.declinationDeg(nowMs)
         if (pose != null && mag != null && decl != null) {
             compassTracker.recordSample(nowMs, mag.magneticAzimuthDeg, decl, fwd, mag.accuracy)
         }
 
-        // Compute GPS distance & bearing to active/selected peer
         val selfGps = gpsTracker.bestSelfFix(nowMs)
-        val peerGps = targetPeer?.let { peerGpsFixes[it.id] }
-        val gpsRef = if (selfGps != null && peerGps != null) {
-            gpsTracker.origin.computeReference(selfGps, peerGps)
+        val phoneNorthDeg = compassTracker.phoneTrueNorthDeg(fwd)
+        val compassHeading = phoneNorthDeg ?: mag?.magneticAzimuthDeg
+        val compassConfident = (mag?.accuracy ?: 0) >= CompassOffsetTracker.MIN_COMPASS_ACC
+        val headingForDesc = if (phoneNorthDeg != null && compassTracker.isStable()) phoneNorthDeg else compassHeading
+
+        val targetPeerGps = targetPeer?.let { peerGpsFixes[it.id] }
+        val targetGpsRef = if (selfGps != null && targetPeerGps != null) {
+            gpsTracker.origin.computeReference(selfGps, targetPeerGps)
         } else {
             null
         }
-        val phoneNorthDeg = compassTracker.phoneTrueNorthDeg(fwd)
-        val gpsGuide = if (gpsRef != null) {
-            RadarView.GpsGuide(
-                meters = gpsRef.gpsMeters,
-                bearingDeg = gpsRef.gpsBearingDeg,
-                errDeg = gpsRef.gpsBearingErrDeg,
-                phoneNorthDeg = phoneNorthDeg ?: 0.0,
-                compassValid = phoneNorthDeg != null && compassTracker.isStable(),
-            )
+        val targetRel = if (selfGps != null && targetPeerGps != null) {
+            GeoRelate.relate(selfGps, targetPeerGps, nowMs)
         } else {
             null
         }
 
         val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
 
-        // Auto-start acoustic beacon when selected web peer comes within 50 m (or <= 15 m after capped 50 m accuracy credit)
-        if (seekPhase == "idle" && isActivityResumed && leftSelectedPeerName == null && targetPeer != null && gpsRef != null && selfGps != null && peerGps != null) {
+        // Auto-start acoustic beacon when selected web peer enters 50 m (suppressed when peer or App is flashing per #40 C)
+        if (seekPhase == "idle" && isActivityResumed && leftSelectedPeerName == null && targetPeer != null && targetGpsRef != null && selfGps != null && targetPeerGps != null) {
             val freshSelf = nowMs - selfGps.fixTimeMs <= 60_000L
-            val freshPeer = nowMs - peerGps.fixTimeMs <= 60_000L
+            val freshPeer = nowMs - targetPeerGps.fixTimeMs <= 60_000L
             if (freshSelf && freshPeer && autoBeacon.shouldAutoTrigger(
                     peerId = targetPeer.id,
                     peerOnline = targetPeer.online,
@@ -2150,21 +2542,23 @@ class MainActivity : AppCompatActivity() {
                     peerSoundOk = targetPeer.soundOk,
                     peerIsApp = targetPeer.isApp,
                     seekIdle = true,
-                    gpsMeters = gpsRef.gpsMeters,
+                    gpsMeters = targetGpsRef.gpsMeters,
                     selfAccM = selfGps.accM,
-                    peerAccM = peerGps.accM,
+                    peerAccM = targetPeerGps.accM,
                     nowMs = nowMs,
                     eligiblePeerCount = eligibleCount,
                     userExplicitlySelected = userSelectedPeer,
+                    peerBeaconActive = targetPeer.beacon != null,
+                    selfBusyWithFlash = flashController.isBusyWithFlashOrPrompt(),
                 )
             ) {
                 logEvent(
                     "auto_sound_trigger",
                     JSONObject()
                         .put("peer", targetPeer.name)
-                        .put("gpsMeters", round1(gpsRef.gpsMeters))
+                        .put("gpsMeters", round1(targetGpsRef.gpsMeters))
                         .put("selfAccM", round1(selfGps.accM))
-                        .put("peerAccM", round1(peerGps.accM)),
+                        .put("peerAccM", round1(targetPeerGps.accM)),
                 )
                 val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 if (hasMic) {
@@ -2191,7 +2585,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 SoundLockController.HoldTickAction.END_IDLE_TIMEOUT -> {
                     stopSeeking(notifyPeer = true, keepDisplayedEstimate = true, userInitiated = false)
-                    showToast("靜音待機逾時，已釋放對方聲音；按「用聲音找」可再測")
+                    showToast("靜音待機逾時，已保留最後聲音方向；按「用聲音找」可再測")
                     return
                 }
                 SoundLockController.HoldTickAction.NONE -> Unit
@@ -2199,6 +2593,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val liveEst = if (seekPhase == "on") solver.estimate(nowMs) else null
+        if (liveEst != null && liveEst.locked) {
+            seekPartnerId?.let { retainedAcousticByPeer.remove(it) }
+        }
         val displayEst = when {
             seekPhase == "locked_hold" -> lockController.heldEstimate
             seekPhase == "on" && isUpdatingBurst && (liveEst == null || liveEst.coneCount == 0) -> lockController.heldEstimate
@@ -2248,21 +2645,66 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val compassHeading = phoneNorthDeg ?: mag?.magneticAzimuthDeg
-        val compassConfident = (mag?.accuracy ?: 0) >= CompassOffsetTracker.MIN_COMPASS_ACC
-        radarView.update(displayEst, fwd, letter, gpsGuide, compassHeading, compassConfident)
+        // Build unified multi-peer marks for EVERY endpoint in the room simultaneously!
+        val focusId = targetPeer?.id
+        val peerMarks = peers.map { p ->
+            val pFix = peerGpsFixes[p.id]
+            val pRel = if (selfGps != null && pFix != null) GeoRelate.relate(selfGps, pFix, nowMs) else null
+            val pStale = pFix == null || (nowMs - pFix.fixTimeMs) >= GeoRelate.FRESH_MS || !p.online || p.away
+            val isSel = p.id == focusId
+            val acGuide = if (isSel) {
+                if ((seekPhase == "on" || seekPhase == "locked_hold") && displayEst != null && displayEst.locked) {
+                    RadarView.AcousticGuide(
+                        azimuthDeg = displayEst.azimuthDeg,
+                        errorDeg = displayEst.errorDeg,
+                        locked = true,
+                        retained = false,
+                        ageMs = if (lastAdoptedConeMs > 0L) maxOf(0L, nowMs - lastAdoptedConeMs) else 0L,
+                        distM = displayEst.aroundMeters ?: displayEst.meters,
+                    )
+                } else {
+                    retainedAcousticByPeer[p.id]?.let { ret ->
+                        RadarView.AcousticGuide(
+                            azimuthDeg = ret.azimuthDeg,
+                            errorDeg = ret.errorDeg,
+                            locked = false,
+                            retained = true,
+                            ageMs = maxOf(0L, nowMs - ret.lastHeardMs),
+                            distM = ret.distM,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+            RadarView.PeerMark(
+                id = p.id,
+                letter = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
+                color = colorForPeer(p.id),
+                selected = isSel,
+                rel = pRel,
+                stale = pStale,
+                acoustic = acGuide,
+            )
+        }
+        radarView.update(
+            peerMarks = peerMarks,
+            liveHeatmapEstimate = if (seekPhase == "on") liveEst else null,
+            phoneForwardDeg = fwd,
+            compassHeadingDeg = compassHeading,
+            compassConfident = compassConfident,
+        )
 
         if (seekPhase == "locked_hold" && displayEst != null) {
-            renderHeaderReadout(displayEst, gpsRef)
+            renderHeaderReadout(displayEst, targetRel)
             val rel = OrientationHistory.norm180(displayEst.azimuthDeg - fwd)
-            val word = relativeWord(rel)
-            val lockTag = firstLockMs?.let { String.format(Locale.US, "%.1fs鎖定 · ", it / 1000.0) }.orEmpty()
+            val word = GeoRelate.relativeWord(rel)
             val shareTag = if (lastSoundDirShared && compassTracker.isStable() && lockController.stepsSinceHold == 0) {
                 " · 已共享方向"
             } else {
                 ""
             }
-            txtBigDirection.text = String.format(Locale.US, "%s（%+.0f° · ±%d° · %s靜音中%s）", word, rel, displayEst.errorDeg, lockTag, shareTag)
+            txtBigDirection.text = String.format(Locale.US, "%s（±%d° · 靜音中%s）", word, displayEst.errorDeg, shareTag)
             txtBigDirection.setTextColor(0xFF34D399.toInt())
 
             val ageSec = maxOf(0L, (nowMs - lockController.holdStartedMs) / 1000L)
@@ -2285,52 +2727,60 @@ class MainActivity : AppCompatActivity() {
         if (seekPhase == "idle") {
             val leftName = leftSelectedPeerName
             if (leftName != null) {
-                txtBigDistance.text = "—"
-                txtBigDirection.text = "$leftName 離開了房間，請點上方「選擇對象」挑選其他對象"
+                txtBigDistance.text = targetRel?.let { GeoRelate.describeDistance(it) } ?: "—"
+                txtBigDirection.text = "$leftName 離開了房間，請點雷達圓點或上方「切換」選其他對象"
                 txtBigDirection.setTextColor(0xFFFBBF24.toInt())
                 return
             }
             if (eligibleCount >= 2 && !userSelectedPeer) {
-                if (gpsRef != null) txtBigDistance.text = formatGpsDist(gpsRef.gpsMeters)
-                txtBigDirection.text = "房間裡有 $eligibleCount 位對象，請點上方「選擇對象」挑選要找誰"
+                txtBigDistance.text = targetRel?.let { GeoRelate.describeDistance(it) } ?: "—"
+                txtBigDirection.text = "房內有 $eligibleCount 位對象，點雷達圓點或上方「切換」選對象"
                 txtBigDirection.setTextColor(0xFFFBBF24.toInt())
                 return
             }
-            if (gpsRef != null && selfGps != null && peerGps != null) {
-                txtBigDistance.text = formatGpsDist(gpsRef.gpsMeters)
-                val combAcc = hypot(selfGps.accM, peerGps.accM).roundToInt()
-                if (gpsGuide != null && gpsGuide.compassValid && gpsRef.gpsBearingErrDeg < 80.0) {
-                    val relGps = OrientationHistory.norm180(gpsRef.gpsBearingDeg - gpsGuide.phoneNorthDeg)
-                    val word = relativeWord(relGps)
-                    val tail = when {
-                        targetPeer?.isApp == true -> "App 對 App 暫不自動發聲"
-                        gpsRef.gpsMeters > AutoBeaconController.AUTO_DIST_M -> "進 50m 自動無聲定位"
-                        autoBeacon.isSuppressed(targetPeer?.id ?: "") -> "可按下方按鈕重新聲音找"
-                        else -> "已進入 50m 範圍"
-                    }
-                    txtBigDirection.text = String.format(Locale.US, "GPS %s（±%d° · %s）", word, gpsRef.gpsBearingErrDeg.roundToInt(), tail)
-                    txtBigDirection.setTextColor(0xFFFBBF24.toInt())
-                } else if (gpsRef.gpsBearingErrDeg >= 80.0) {
-                    txtBigDirection.text = "已在對方附近（GPS ±${combAcc}m）— 按「用聲音找」精準定位"
-                    txtBigDirection.setTextColor(0xFFFBBF24.toInt())
-                } else {
-                    txtBigDirection.text = "GPS 距離 ${formatGpsDist(gpsRef.gpsMeters)}（羅盤校正中，可輕晃手機）"
-                    txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
+            val retained = targetPeer?.let { retainedAcousticByPeer[it.id] }
+            txtBigDistance.text = when {
+                targetRel != null -> GeoRelate.describeDistance(targetRel)
+                retained?.distM != null -> "約 ${GeoRelate.formatMeters(retained.distM)}"
+                targetPeer == null -> "—"
+                else -> "等待定位…"
+            }
+            if (retained != null) {
+                val relRet = OrientationHistory.norm180(retained.azimuthDeg - fwd)
+                val word = GeoRelate.relativeWord(relRet)
+                val ageStr = GeoRelate.describeElapsedShort(nowMs - retained.stoppedAtMs)
+                txtBigDirection.text = "上次聲音方向：$word（$ageStr · ±${retained.errorDeg}°）"
+                txtBigDirection.setTextColor(0xFF5EEAD4.toInt())
+            } else if (targetRel != null && targetPeerGps != null) {
+                val dirWord = GeoRelate.describeDirection(targetRel, headingForDesc)
+                val ageTag = if (!targetRel.fresh) " · ${GeoRelate.describeAge(nowMs - targetPeerGps.fixTimeMs)}" else ""
+                val tail = when {
+                    targetPeer?.isApp == true -> " · App 對 App 暫不自動發聲"
+                    targetRel.distM > AutoBeaconController.AUTO_DIST_M -> " · 進 50m 自動無聲定位"
+                    autoBeacon.isSuppressed(targetPeer?.id ?: "") -> " · 可按「用聲音找」再測"
+                    else -> ""
                 }
+                txtBigDirection.text = "$dirWord$ageTag$tail"
+                txtBigDirection.setTextColor(if (!targetRel.fresh) 0xFF8B978F.toInt() else 0xFFFBBF24.toInt())
+            } else if (targetPeer != null) {
+                txtBigDirection.text = "等待對方定位，或按下方「用聲音找」"
+                txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
+            } else {
+                txtBigDirection.text = "房間裡還沒有其他人"
+                txtBigDirection.setTextColor(0xFF9AB3A4.toInt())
             }
             return
         }
 
         if (seekPhase != "on" || liveEst == null) return
 
-        renderHeaderReadout(displayEst ?: liveEst, gpsRef)
+        renderHeaderReadout(displayEst ?: liveEst, targetRel)
 
         if (liveEst.locked) {
             val rel = OrientationHistory.norm180(liveEst.azimuthDeg - fwd)
-            val word = relativeWord(rel)
-            val lockSec = firstLockMs?.let { String.format(Locale.US, " · %.1fs鎖定", it / 1000.0) }.orEmpty()
+            val word = GeoRelate.relativeWord(rel)
             val shareTag = if (lastSoundDirShared && compassTracker.isStable()) " · 已共享方向" else ""
-            txtBigDirection.text = String.format(Locale.US, "%s（%+.0f° · ±%d°%s%s）", word, rel, liveEst.errorDeg, lockSec, shareTag)
+            txtBigDirection.text = String.format(Locale.US, "%s（±%d°%s）", word, liveEst.errorDeg, shareTag)
             txtBigDirection.setTextColor(0xFF34D399.toInt())
 
             if (abs(rel) <= 12.0 && nowMs - lastHapticMs > 1800L) {
@@ -2339,9 +2789,8 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
-            val gpsHint = if (gpsGuide != null && gpsGuide.compassValid && gpsRef != null && gpsRef.gpsBearingErrDeg < 75.0) {
-                val relGps = OrientationHistory.norm180(gpsRef.gpsBearingDeg - gpsGuide.phoneNorthDeg)
-                "（GPS ${relativeWord(relGps)}）"
+            val gpsHint = if (targetRel != null && targetRel.mode != GeoRelate.Mode.NEAR && headingForDesc != null) {
+                "（GPS ${GeoRelate.describeDirection(targetRel, headingForDesc)}）"
             } else {
                 ""
             }
@@ -2352,26 +2801,18 @@ class MainActivity : AppCompatActivity() {
                 liveEst.coneCount > 0 && liveEst.axisSpreadDeg < 30.0 -> "已經聽到對方，請慢慢轉（已轉 ${liveEst.axisSpreadDeg.roundToInt()}°）$gpsHint"
                 liveEst.coneCount > 0 && liveEst.rawErrorDeg > 45 -> "已經聽到對方，請慢慢轉$gpsHint"
                 liveEst.bimodal -> "已測出候選方向，繼續慢慢轉即可鎖定"
-                liveEst.coneCount > 0 -> "收集中（${liveEst.coneCount} 筆，±${liveEst.errorDeg}°）— 繼續慢慢轉動"
-                else -> "正在聽對方發聲（${selectedBand.label}）…$gpsHint"
+                liveEst.coneCount > 0 -> "收集中（±${liveEst.errorDeg}°）— 繼續慢慢轉動"
+                else -> "正在聽對方發聲…$gpsHint"
             }
         }
     }
 
-    private fun formatGpsDist(meters: Double): String = when {
-        meters >= 1000.0 -> String.format(Locale.US, "約 %.2f 公里", meters / 1000.0)
-        meters >= 20.0 -> String.format(Locale.US, "約 %.0f 公尺", meters)
-        else -> String.format(Locale.US, "約 %.1f 公尺", meters)
-    }
-
-    private fun renderHeaderReadout(est: DualMicDirectionSolver.Estimate, gpsRef: LocalGpsTracker.GpsRef? = null) {
+    private fun renderHeaderReadout(est: DualMicDirectionSolver.Estimate, targetRel: GeoRelate.Relation? = null) {
         if (sessionRole == SoundLockController.Role.BEACON) {
-            val gpsPrefix = gpsRef?.let { "${formatGpsDist(it.gpsMeters)} · " }.orEmpty()
-            if (expectedSlots > 0) {
-                val pct = (heardSlots * 100.0 / expectedSlots).roundToInt()
-                txtBigDistance.text = "${gpsPrefix}收訊 ${pct}%（$heardSlots/$expectedSlots）"
-            } else {
-                txtBigDistance.text = "${gpsPrefix}單向 ${selectedBand.label}"
+            txtBigDistance.text = when {
+                targetRel != null -> GeoRelate.describeDistance(targetRel)
+                est.locked -> "已鎖定方向"
+                else -> "無聲測向中"
             }
             return
         }

@@ -146,7 +146,8 @@ class AutoBeaconController {
 
     /**
      * Evaluates whether the selected peer should automatically receive `sound-ask { auto: true }`.
-     * Never triggers on `app: true` peers (until App-as-emitter is added) or while already seeking.
+     * Never triggers on `app: true` peers, while already seeking, while the peer's flash beacon
+     * (`"called"` / `"self"`) is active, or while App itself is flashing / showing a call prompt (#40 C).
      */
     fun shouldAutoTrigger(
         peerId: String,
@@ -161,12 +162,15 @@ class AutoBeaconController {
         nowMs: Long,
         eligiblePeerCount: Int = 1,
         userExplicitlySelected: Boolean = true,
+        peerBeaconActive: Boolean = false,
+        selfBusyWithFlash: Boolean = false,
     ): Boolean {
         if (gpsMeters != null && gpsMeters.isFinite() && gpsMeters > REARM_DIST_M && peerId !in suppressedPeers) {
             armedPeers[peerId] = true
             consecutiveTimeouts[peerId] = 0
         }
         if (!seekIdle || !peerOnline || peerAway || !peerSoundOk || peerIsApp) return false
+        if (peerBeaconActive || selfBusyWithFlash) return false
         if (eligiblePeerCount >= 2 && !userExplicitlySelected) return false
         if (peerId in suppressedPeers) return false
         if (armedPeers[peerId] == false) return false

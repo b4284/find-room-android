@@ -62,7 +62,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="v1.8.0-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
+            android:text="v1.8.1-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
             android:textColor="@color/fr_text_muted"
             android:textSize="11sp" />
 
@@ -284,6 +284,19 @@
                     android:text="等待定位或按下方「用聲音找」"
                     android:textColor="#7DD3FC"
                     android:textSize="14.5sp" />
+
+                <TextView
+                    android:id="@+id/txtPacketStatus"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="@drawable/bg_status_pill"
+                    android:fontFeatureSettings="tnum"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="3dp"
+                    android:textColor="@color/fr_on_primary_container"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
             <!-- Maximized Live 360° Unified GPS + Acoustic Radar -->

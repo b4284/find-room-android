@@ -76,7 +76,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.8.0-rendezvous"
+        private const val APP_VERSION = "1.8.1-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -107,11 +107,15 @@ class MainActivity : AppCompatActivity() {
     )
 
     private data class RetainedAcoustic(
-        val azimuthDeg: Double,
+        val azimuthDeg: Double?,
         val errorDeg: Int,
         val stoppedAtMs: Long,
         val lastHeardMs: Long,
         val distM: Double?,
+        val heatmap: FloatArray?,
+        val heardPackets: Int,
+        val expectedPackets: Int,
+        val bandLabel: String,
     )
 
     private lateinit var panelJoin: View
@@ -134,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAutoSilence: Button
     private lateinit var txtBigDistance: TextView
     private lateinit var txtBigDirection: TextView
+    private lateinit var txtPacketStatus: TextView
     private lateinit var radarView: RadarView
     private lateinit var txtTelemetry: TextView
     private lateinit var btnSoundFind: MaterialButton
@@ -278,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         btnAutoSilence = findViewById(R.id.btnAutoSilence)
         txtBigDistance = findViewById(R.id.txtBigDistance)
         txtBigDirection = findViewById(R.id.txtBigDirection)
+        txtPacketStatus = findViewById(R.id.txtPacketStatus)
         radarView = findViewById(R.id.radarView)
         txtTelemetry = findViewById(R.id.txtTelemetry)
         btnSoundFind = findViewById(R.id.btnSoundFind)
@@ -1227,16 +1233,20 @@ class MainActivity : AppCompatActivity() {
         val nowMs = System.currentTimeMillis()
         val partner = seekPartnerId
         val id = askId
-        // Retain last known acoustic direction so stopping sound never wipes the radar to blank!
+        // Retain last known acoustic direction, bright arc & packet counts so stopping never wipes useful info!
         val snapshot = lockController.heldEstimate
-            ?: lastEstimate?.takeIf { it.locked || (it.coneCount > 0 && it.rawErrorDeg <= 45) }
-        if (partner != null && snapshot != null) {
+            ?: lastEstimate?.takeIf { it.locked || (it.coneCount > 0 && it.axisSpreadDeg >= 30.0 && it.rawErrorDeg <= 45) }
+        if (partner != null && (snapshot != null || expectedSlots > 0 || heardSlots > 0)) {
             retainedAcousticByPeer[partner] = RetainedAcoustic(
-                azimuthDeg = snapshot.azimuthDeg,
-                errorDeg = snapshot.errorDeg,
+                azimuthDeg = snapshot?.azimuthDeg,
+                errorDeg = snapshot?.errorDeg ?: 90,
                 stoppedAtMs = nowMs,
                 lastHeardMs = lastAdoptedConeMs.takeIf { it > 0L } ?: nowMs,
-                distM = snapshot.aroundMeters ?: snapshot.meters,
+                distM = snapshot?.aroundMeters ?: snapshot?.meters,
+                heatmap = snapshot?.heatmap?.copyOf(),
+                heardPackets = heardSlots,
+                expectedPackets = expectedSlots,
+                bandLabel = selectedBand.label,
             )
         }
         if (userInitiated && partner != null) {
@@ -2661,16 +2671,18 @@ class MainActivity : AppCompatActivity() {
                         retained = false,
                         ageMs = if (lastAdoptedConeMs > 0L) maxOf(0L, nowMs - lastAdoptedConeMs) else 0L,
                         distM = displayEst.aroundMeters ?: displayEst.meters,
+                        heatmap = displayEst.heatmap,
                     )
                 } else {
-                    retainedAcousticByPeer[p.id]?.let { ret ->
+                    retainedAcousticByPeer[p.id]?.takeIf { it.azimuthDeg != null }?.let { ret ->
                         RadarView.AcousticGuide(
-                            azimuthDeg = ret.azimuthDeg,
+                            azimuthDeg = ret.azimuthDeg!!,
                             errorDeg = ret.errorDeg,
                             locked = false,
                             retained = true,
                             ageMs = maxOf(0L, nowMs - ret.lastHeardMs),
                             distM = ret.distM,
+                            heatmap = ret.heatmap,
                         )
                     }
                 }
@@ -2689,11 +2701,12 @@ class MainActivity : AppCompatActivity() {
         }
         radarView.update(
             peerMarks = peerMarks,
-            liveHeatmapEstimate = if (seekPhase == "on") liveEst else null,
+            liveHeatmapEstimate = if (seekPhase == "on" || seekPhase == "locked_hold") displayEst else null,
             phoneForwardDeg = fwd,
             compassHeadingDeg = compassHeading,
             compassConfident = compassConfident,
         )
+        renderPacketBadge(targetPeer, nowMs)
 
         if (seekPhase == "locked_hold" && displayEst != null) {
             renderHeaderReadout(displayEst, targetRel)
@@ -2745,7 +2758,7 @@ class MainActivity : AppCompatActivity() {
                 targetPeer == null -> "—"
                 else -> "等待定位…"
             }
-            if (retained != null) {
+            if (retained != null && retained.azimuthDeg != null) {
                 val relRet = OrientationHistory.norm180(retained.azimuthDeg - fwd)
                 val word = GeoRelate.relativeWord(relRet)
                 val ageStr = GeoRelate.describeElapsedShort(nowMs - retained.stoppedAtMs)
@@ -2803,6 +2816,56 @@ class MainActivity : AppCompatActivity() {
                 liveEst.bimodal -> "已測出候選方向，繼續慢慢轉即可鎖定"
                 liveEst.coneCount > 0 -> "收集中（±${liveEst.errorDeg}°）— 繼續慢慢轉動"
                 else -> "正在聽對方發聲…$gpsHint"
+            }
+        }
+    }
+
+    private fun renderPacketBadge(targetPeer: RoomClient.Peer?, nowMs: Long) {
+        when (seekPhase) {
+            "asking" -> {
+                txtPacketStatus.visibility = View.VISIBLE
+                txtPacketStatus.text = "等待對方發送聲音封包…"
+                txtPacketStatus.setTextColor(0xFF7DD3FC.toInt())
+            }
+            "on", "waiting_relay" -> {
+                txtPacketStatus.visibility = View.VISIBLE
+                if (expectedSlots > 0) {
+                    val pct = (heardSlots * 100.0 / expectedSlots).roundToInt()
+                    txtPacketStatus.text = "封包：收到 $heardSlots / $expectedSlots（$pct%）· ${selectedBand.label}"
+                    txtPacketStatus.setTextColor(
+                        when {
+                            pct >= 70 -> 0xFFA7F3D0.toInt()
+                            pct >= 40 -> 0xFFFBBF24.toInt()
+                            else -> 0xFFFCA5A5.toInt()
+                        },
+                    )
+                } else {
+                    val scanNote = if (preFirstMisses > 0) " · 搜尋中（$preFirstMisses）" else ""
+                    txtPacketStatus.text = "封包：等待首包（${selectedBand.label}）$scanNote"
+                    txtPacketStatus.setTextColor(0xFF7DD3FC.toInt())
+                }
+            }
+            "locked_hold" -> {
+                txtPacketStatus.visibility = View.VISIBLE
+                if (expectedSlots > 0) {
+                    val pct = (heardSlots * 100.0 / expectedSlots).roundToInt()
+                    txtPacketStatus.text = "已停聲 · 收到 $heardSlots / $expectedSlots 包（$pct%）· ${selectedBand.label}"
+                } else {
+                    txtPacketStatus.text = "已鎖定停聲（${selectedBand.label}）"
+                }
+                txtPacketStatus.setTextColor(0xFFA7F3D0.toInt())
+            }
+            else -> {
+                val ret = targetPeer?.let { retainedAcousticByPeer[it.id] }
+                if (ret != null && (ret.expectedPackets > 0 || ret.heardPackets > 0)) {
+                    txtPacketStatus.visibility = View.VISIBLE
+                    val pct = if (ret.expectedPackets > 0) (ret.heardPackets * 100.0 / ret.expectedPackets).roundToInt() else 0
+                    val ageStr = GeoRelate.describeElapsedShort(nowMs - ret.stoppedAtMs)
+                    txtPacketStatus.text = "上次封包：收到 ${ret.heardPackets} / ${ret.expectedPackets}（$pct%）· ${ret.bandLabel} · $ageStr"
+                    txtPacketStatus.setTextColor(0xFF9AB3A4.toInt())
+                } else {
+                    txtPacketStatus.visibility = View.GONE
+                }
             }
         }
     }

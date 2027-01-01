@@ -46,6 +46,7 @@ class RadarView @JvmOverloads constructor(
         val retained: Boolean,
         val ageMs: Long,
         val distM: Double? = null,
+        val heatmap: FloatArray? = null,
     )
 
     data class PeerMark(
@@ -363,25 +364,35 @@ class RadarView @JvmOverloads constructor(
         }
         canvas.restore()
 
-        // 3) Live 360° dual-mic probability heatmap around outer rim (when actively listening)
+        // 3) 360° dual-mic probability bright arc (live active / locked_hold / faded retained after stop)
+        val focus = marks.firstOrNull { it.selected }
         val est = liveHeatmapEstimate
-        val showHeatmap = est != null &&
+        val showLiveHeatmap = est != null &&
             est.coneCount > 0 &&
             (est.locked || (est.axisSpreadDeg >= 30.0 && est.rawErrorDeg <= 45))
-        if (showHeatmap) {
-            val bandRadius = radius * 0.91f
-            heatPaint.strokeWidth = radius * 0.085f
+        val retainedHeatmap = if (!showLiveHeatmap && focus?.acoustic?.retained == true) {
+            focus.acoustic.heatmap
+        } else {
+            null
+        }
+        val activeHeatmap = if (showLiveHeatmap) est!!.heatmap else retainedHeatmap
+        if (activeHeatmap != null && activeHeatmap.isNotEmpty()) {
+            val bandRadius = radius * 0.89f
+            heatPaint.strokeWidth = radius * 0.095f
             heatRect.set(cx - bandRadius, cy - bandRadius, cx + bandRadius, cy + bandRadius)
             val step = DualMicDirectionSolver.STEP_DEG.toFloat()
-            for (i in est!!.heatmap.indices) {
-                val p = est.heatmap[i].coerceIn(0f, 1f)
+            val isRetained = !showLiveHeatmap
+            val isLocked = showLiveHeatmap && est!!.locked
+            for (i in activeHeatmap.indices) {
+                val p = activeHeatmap[i].coerceIn(0f, 1f)
                 if (p < 0.08f) continue
-                val intensity = p.pow(1.4f)
-                val alpha = (intensity * 225f).toInt().coerceIn(15, 230)
-                heatPaint.color = if (est.locked) {
-                    Color.argb(alpha, 52, 211, 153)
-                } else {
-                    Color.argb(alpha, 56, 189, 248)
+                val intensity = p.pow(1.35f)
+                val maxAlpha = if (isRetained) 140f else 240f
+                val alpha = (intensity * maxAlpha).toInt().coerceIn(if (isRetained) 12 else 18, maxAlpha.toInt())
+                heatPaint.color = when {
+                    isRetained -> Color.argb(alpha, 94, 234, 212) // Muted teal after stop
+                    isLocked -> Color.argb(alpha, 52, 211, 153)   // Vibrant emerald when locked / hold
+                    else -> Color.argb(alpha, 56, 189, 248)       // Crisp sky-cyan while converging
                 }
                 val relDeg = OrientationHistory.norm360(i * step - phoneForwardDeg).toFloat()
                 val startCanvasDeg = relDeg - 90f - step / 2f
@@ -390,7 +401,6 @@ class RadarView @JvmOverloads constructor(
         }
 
         // 4) Pointer / Wedge for the selected target (Live Acoustic > Retained Acoustic Ghost > GPS Relation)
-        val focus = marks.firstOrNull { it.selected }
         if (focus != null) {
             val ac = focus.acoustic
             if (ac != null && ac.locked && !ac.retained) {

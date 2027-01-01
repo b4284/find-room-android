@@ -23,7 +23,7 @@ import kotlin.math.sqrt
  *  - Calibrated baseline = 18.0 cm from real S24 FE live data.
  */
 class DualMicDirectionSolver(
-    private val baselineCm: Double = 18.0,
+    private val baselineCm: Double = 16.5,
 ) {
     companion object {
         const val STEP_DEG = 2
@@ -38,6 +38,8 @@ class DualMicDirectionSolver(
         const val MAX_OBS = 128
         const val SINGLE_CHIRP_WEIGHT = 0.25
         const val SINGLE_CHIRP_SIGMA_CM = 2.1
+        /** Keep 18..22 cm censored "at least" threshold separate from the 16.5 cm effective baseline (#45 A). */
+        const val CENSOR_BOUND_CM = 18.0
         private const val LOCK_ERROR_DEG = 25
         private const val KEEP_ERROR_DEG = 35
         private const val MIN_LOCK_SPREAD_DEG = 30.0
@@ -194,8 +196,8 @@ class DualMicDirectionSolver(
 
             val isWeakExtreme = c.clipped || abs(c.pathDiffCm) > WEAK_EXTREME_CM
             val extremeSign = if (c.pathDiffCm >= 0.0) 1.0 else -1.0
-            val lowerBoundPos = !isWeakExtreme && c.pathDiffCm > baselineCm
-            val upperBoundNeg = !isWeakExtreme && c.pathDiffCm < -baselineCm
+            val lowerBoundPos = !isWeakExtreme && c.pathDiffCm > CENSOR_BOUND_CM
+            val upperBoundNeg = !isWeakExtreme && c.pathDiffCm < -CENSOR_BOUND_CM
 
             for (e in 0 until elevCount) {
                 val base = e * BINS
@@ -212,7 +214,7 @@ class DualMicDirectionSolver(
                         val z = (u * extremeSign - WEAK_SIGMOID_CENTER) / WEAK_SIGMOID_SCALE
                         WEAK_SIGMOID_BASE + WEAK_SIGMOID_SPAN / (1.0 + exp(-z))
                     } else {
-                        // 18..22 cm observations keep censored "at least baselineCm" likelihood
+                        // 18..22 cm observations keep censored "at least" likelihood (CENSOR_BOUND_CM = 18, #45 A)
                         val err = when {
                             lowerBoundPos -> max(0.0, baselineCm - predCm)
                             upperBoundNeg -> max(0.0, predCm + baselineCm)

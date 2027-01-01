@@ -268,4 +268,44 @@ class DualMicDirectionSolverTest {
         val off = abs(OrientationHistory.norm180(afterThreeSlots.azimuthDeg - target))
         assertTrue("Expected azimuth within 10° of $target°, got ${afterThreeSlots.azimuthDeg}° (off=$off°)", off < 10.0)
     }
+
+    @Test
+    fun `effective 16_5 cm baseline locks within 20 deg when endfire reads 15 cm and user turns +-40 deg`() {
+        // Required regression test from TALK #45 A (verifies both constant 15 cm and 15*cos(rel) curves)
+        for (constant15 in booleanArrayOf(true, false)) {
+            val solver = DualMicDirectionSolver() // default 16.5 cm baseline
+            val target = 0.0
+            var t = 1000L
+
+            val headings = doubleArrayOf(0.0, -40.0, -40.0, 0.0, 40.0, 40.0, 0.0)
+            for (h in headings) {
+                val relRad = h * PI / 180.0
+                val diffCm = if (constant15) 15.0 else 15.0 * cos(relRad)
+                val axRad = h * PI / 180.0
+                repeat(4) {
+                    solver.addCone(
+                        DualMicDirectionSolver.ConeObservation(
+                            atMs = t,
+                            pathDiffCm = diffCm,
+                            micX = sin(axRad),
+                            micY = cos(axRad),
+                            micZ = 0.0,
+                            chirpsAgree = 1,
+                            sharpness = 3.5,
+                            clear = true,
+                            highLowTiltDb = 0.0,
+                            weight = DualMicDirectionSolver.SINGLE_CHIRP_WEIGHT,
+                            singleChirp = true,
+                        ),
+                    )
+                    t += 120L
+                }
+                t += 200L
+            }
+            val est = solver.estimate(t)
+            assertTrue("Expected lock (constant15=$constant15), got rawErr=${est.rawErrorDeg}", est.locked)
+            val off = abs(OrientationHistory.norm180(est.azimuthDeg - target))
+            assertTrue("Expected azimuth within 20° (constant15=$constant15), got ${est.azimuthDeg}° (off=$off°)", off < 20.0)
+        }
+    }
 }

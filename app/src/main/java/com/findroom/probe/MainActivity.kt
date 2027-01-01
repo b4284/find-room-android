@@ -76,15 +76,16 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.9.3-rendezvous"
+        private const val APP_VERSION = "1.9.4-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
         private const val MY_NAME = "S24 FE"
-        private const val BASELINE_CM = 18.0
+        private const val BASELINE_CM = 16.5
         private const val MAX_LOG = 3000
         private const val ASK_TIMEOUT_MS = 45_000L
         private const val RELAY_IDLE_TIMEOUT_MS = 30_000L
+        private const val ESTIMATE_DECAY_REFRESH_MS = 500L
         private val TEST_DIST_OPTIONS: List<String?> = listOf(null, "1m", "3m", "5m", "7m", "15m", "20m", "25m")
     }
 
@@ -209,6 +210,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var lastTdoaSummary: String = "等待聲學量測…"
     private var lastHapticMs: Long = 0L
     @Volatile private var lastEstimate: DualMicDirectionSolver.Estimate? = null
+    @Volatile private var lastEstimateCalcMs: Long = 0L
 
     private var pendingPermAction: (() -> Unit)? = null
     private var pendingPermDenied: (() -> Unit)? = null
@@ -1664,6 +1666,7 @@ class MainActivity : AppCompatActivity() {
                     val est = solver.estimate(nowMs)
                     if (est.locked && firstLockMs == null) firstLockMs = nowMs - seekStartedMs
                     lastEstimate = est
+                    lastEstimateCalcMs = nowMs
 
                     logEvent(
                         "chirp_tdoa",
@@ -1679,6 +1682,11 @@ class MainActivity : AppCompatActivity() {
                             put("clear", event.tdoa.clear)
                             put("clipped", event.tdoa.clipped)
                             put("accepted", accepted)
+                            if (pose != null) {
+                                put("micX", round3(pose.micX))
+                                put("micY", round3(pose.micY))
+                                put("micZ", round3(pose.micZ))
+                            }
                             put("estAz", round1(est.azimuthDeg))
                             put("estErrRaw", est.rawErrorDeg)
                             put("locked", est.locked)
@@ -1718,6 +1726,7 @@ class MainActivity : AppCompatActivity() {
                         est = solver.estimate(nowMs)
                         if (est.locked && firstLockMs == null) firstLockMs = nowMs - seekStartedMs
                         lastEstimate = est
+                        lastEstimateCalcMs = nowMs
                     }
 
                     runOnUiThread {
@@ -2667,7 +2676,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val liveEst = if (seekPhase == "on") solver.estimate(nowMs) else null
+        // #44: reuse `lastEstimate` (updated on every chirp/slot) and only recompute for time-decay every 500 ms
+        // so the 30 FPS UI loop stays smooth without contending on the solver lock!
+        val liveEst = if (seekPhase == "on") {
+            val cur = lastEstimate
+            if (cur == null || nowMs - lastEstimateCalcMs >= ESTIMATE_DECAY_REFRESH_MS) {
+                solver.estimate(nowMs).also {
+                    lastEstimate = it
+                    lastEstimateCalcMs = nowMs
+                }
+            } else {
+                cur
+            }
+        } else {
+            null
+        }
         if (liveEst != null && liveEst.locked) {
             seekPartnerId?.let { retainedAcousticByPeer.remove(it) }
         }
@@ -2821,11 +2844,12 @@ class MainActivity : AppCompatActivity() {
                 hapticClick()
             }
         } else {
-            // Only show concise actionable prompt when user needs to turn/level the phone (#42 C)
+            // Only show concise actionable prompt when user needs to turn/level the phone (#42 C + #45 C)
             val hint = when {
                 pose != null && pose.horizAperture < 0.35 -> "請稍微放平手機"
                 (heardSlots >= 1 || liveEst.coneCount > 0) && liveEst.axisSpreadDeg < 30.0 -> "再往左右轉一點就能鎖定"
-                heardSlots >= 1 && (liveEst.coneCount == 0 || liveEst.rawErrorDeg > 45 || liveEst.bimodal) -> "慢慢轉動手機"
+                liveEst.coneCount > 0 && liveEst.axisSpreadDeg >= 30.0 -> "往亮弧的左右兩邊各轉一點"
+                heardSlots >= 1 -> "慢慢轉動手機"
                 else -> null
             }
             setFloatingHint(hint, 0xFF7DD3FC.toInt())

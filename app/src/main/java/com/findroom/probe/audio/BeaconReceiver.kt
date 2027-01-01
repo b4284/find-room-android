@@ -49,7 +49,7 @@ class BeaconReceiver(
         const val MISSES_TO_UNLOCK = 3
         const val WIDE_MISSES_TO_DROP_BASE = 2
         const val WIDE_PRE_S = 0.85
-        const val WIDE_EARLY_POST_S = 0.70
+        val WIDE_EARLY_POSTS_S = doubleArrayOf(0.55, 0.80)
         const val WIDE_POST_S = 1.35
         const val EXTRA_WIDE_PRE_S = 1.20
         const val EXTRA_WIDE_POST_S = 1.80
@@ -358,12 +358,13 @@ class BeaconReceiver(
             val streamedPerChirp = (win.state == ClockTracker.State.VERIFYING || win.state == ClockTracker.State.LOCKED)
             val chirpSharpList = mutableListOf<Double>()
 
-            // #42 B: In WIDE state, try an early search pass as soon as +0.55 s is recorded
-            // (~0.8 s faster first lock!). Only wait until +1.35 s if the early pass misses.
+            // #45 B: In WIDE state, try staged early passes at +0.55 s and +0.80 s before waiting
+            // until +1.35 s / +1.80 s; stop immediately on first hit.
             if (win.state == ClockTracker.State.WIDE) {
-                val earlySearchEnd = min(win.searchEndFrame, win.expectedFrame.toLong() + (WIDE_EARLY_POST_S * rate).toLong())
-                val earlyEndFrame = earlySearchEnd + trainFrames + postPadFrames
-                if (earlySearchEnd < win.searchEndFrame) {
+                for (earlyPostS in WIDE_EARLY_POSTS_S) {
+                    val earlySearchEnd = min(win.searchEndFrame, win.expectedFrame.toLong() + (earlyPostS * rate).toLong())
+                    val earlyEndFrame = earlySearchEnd + trainFrames + postPadFrames
+                    if (earlySearchEnd >= win.searchEndFrame) break
                     if (!waitRecorded(earlyEndFrame, rate)) break
                     if (totalRecordedFrames - sliceStartFrame < ringCapacity - rate / 4) {
                         val (eCh0, eCh1) = copyStereoSlice(sliceStartFrame, earlyEndFrame)
@@ -382,9 +383,11 @@ class BeaconReceiver(
                             earlyRes = cand
                             earlySliceStart = sliceStartFrame
                             earlyWideHit = true
+                            break
                         }
                     }
                 }
+                if (!running.get()) break
             } else if (streamedPerChirp) {
                 // #42 A: In VERIFYING & LOCKED, analyze each of the 4 chirps right as it finishes (~0.25 s latency!)
                 var runningSlotStart = win.expectedFrame

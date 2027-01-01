@@ -25,6 +25,8 @@ class AutoBeaconController {
         const val AUTO_INDOOR_MARGIN_M = 15.0
         const val MAX_ACC_CREDIT_M = 50.0
         const val REARM_DIST_M = 65.0
+        /** Minimum separation beyond combined GPS accuracy before re-arming (blocks indoor drift re-triggers). */
+        const val REARM_MIN_CLEARANCE_M = 25.0
         const val BUSY_RETRY_MS = 30_000L
         const val MAX_CONSECUTIVE_TIMEOUTS = 2
     }
@@ -165,7 +167,13 @@ class AutoBeaconController {
         peerBeaconActive: Boolean = false,
         selfBusyWithFlash: Boolean = false,
     ): Boolean {
-        if (gpsMeters != null && gpsMeters.isFinite() && gpsMeters > REARM_DIST_M && peerId !in suppressedPeers) {
+        val accSum = (selfAccM ?: 0.0).coerceAtLeast(0.0) + (peerAccM ?: 0.0).coerceAtLeast(0.0)
+        if (gpsMeters != null &&
+            gpsMeters.isFinite() &&
+            gpsMeters > REARM_DIST_M &&
+            (gpsMeters - accSum) >= REARM_MIN_CLEARANCE_M &&
+            peerId !in suppressedPeers
+        ) {
             armedPeers[peerId] = true
             consecutiveTimeouts[peerId] = 0
         }
@@ -178,7 +186,6 @@ class AutoBeaconController {
         if (nowMs < waitUntil) return false
         if (gpsMeters == null || !gpsMeters.isFinite()) return false
 
-        val accSum = (selfAccM ?: 0.0).coerceAtLeast(0.0) + (peerAccM ?: 0.0).coerceAtLeast(0.0)
         val accCredit = min(accSum, MAX_ACC_CREDIT_M)
         val withinRange = gpsMeters <= AUTO_DIST_M || (gpsMeters - accCredit) <= AUTO_INDOOR_MARGIN_M
         if (!withinRange) return false

@@ -1,5 +1,6 @@
 package com.findroom.probe.fusion
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -217,5 +218,54 @@ class DualMicDirectionSolverTest {
         assertTrue("Expected lock after clean cones near target, got rawErr=${est.rawErrorDeg}", est.locked)
         val off = abs(OrientationHistory.norm180(est.azimuthDeg - target))
         assertTrue("Weak >22cm likelihood should keep error < 15°, got off=$off° (est=${est.azimuthDeg}°)", off < 15.0)
+    }
+
+    @Test
+    fun `per-chirp 0_25-weight observations update smoothly while turning and preserve whole-slot coneCount`() {
+        val solver = DualMicDirectionSolver(baselineCm)
+        val target = 135.0
+        var t = 1000L
+
+        fun chirpObs(atMs: Long, axisDeg: Double, sharp: Double): DualMicDirectionSolver.ConeObservation {
+            val base = obs(atMs, targetDeg = target, micAxisDeg = axisDeg, pitchDeg = 10.0)
+            return base.copy(
+                chirpsAgree = 1,
+                sharpness = sharp,
+                weight = DualMicDirectionSolver.SINGLE_CHIRP_WEIGHT,
+                singleChirp = true,
+            )
+        }
+
+        // Sharpness < 2.2 must be rejected even in single-chirp mode
+        assertFalse(solver.addCone(chirpObs(t, 90.0, sharp = 2.1)))
+
+        // 4 chirps (1 whole slot equivalent) across 0°..12° -> effective coneCount == 1, NOT locked yet!
+        repeat(4) { k ->
+            assertTrue(solver.addCone(chirpObs(t, 90.0 + k * 4.0, sharp = 3.5)))
+            t += 120L
+        }
+        val afterOneSlot = solver.estimate(t)
+        assertEquals("4 chirps at 0.25 weight must equal 1 effective cone", 1, afterOneSlot.coneCount)
+        assertFalse("1 slot with <30° turn must not lock", afterOneSlot.locked)
+
+        // Next 4 chirps while turning through 115°..165° -> total weight 2.0, bright arc already narrows (<=35°)
+        for (ax in doubleArrayOf(115.0, 130.0, 148.0, 165.0)) {
+            assertTrue(solver.addCone(chirpObs(t, ax, sharp = 3.5)))
+            t += 120L
+        }
+        val afterTwoSlots = solver.estimate(t)
+        assertEquals("8 chirps at 0.25 weight must equal 2 effective cones", 2, afterTwoSlots.coneCount)
+        assertTrue("Expected bright arc narrowing after 8 chirps, got rawErr=${afterTwoSlots.rawErrorDeg}", afterTwoSlots.rawErrorDeg <= 35)
+
+        // 4 more chirps (3rd slot -> total weight 3.0) locks solidly within 10° of true target!
+        for (ax in doubleArrayOf(155.0, 140.0, 125.0, 110.0)) {
+            assertTrue(solver.addCone(chirpObs(t, ax, sharp = 3.5)))
+            t += 120L
+        }
+        val afterThreeSlots = solver.estimate(t)
+        assertEquals("12 chirps at 0.25 weight must equal 3 effective cones", 3, afterThreeSlots.coneCount)
+        assertTrue("Expected lock after 12 single chirps, got rawErr=${afterThreeSlots.rawErrorDeg}", afterThreeSlots.locked)
+        val off = abs(OrientationHistory.norm180(afterThreeSlots.azimuthDeg - target))
+        assertTrue("Expected azimuth within 10° of $target°, got ${afterThreeSlots.azimuthDeg}° (off=$off°)", off < 10.0)
     }
 }

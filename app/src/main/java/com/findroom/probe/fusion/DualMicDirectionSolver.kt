@@ -35,7 +35,9 @@ class DualMicDirectionSolver(
 
         private const val NORMAL_HALF_LIFE_MS = 11_000.0
         private const val CLOSE_HALF_LIFE_MS = 6_000.0
-        private const val MAX_OBS = 32
+        const val MAX_OBS = 128
+        const val SINGLE_CHIRP_WEIGHT = 0.25
+        const val SINGLE_CHIRP_SIGMA_CM = 2.1
         private const val LOCK_ERROR_DEG = 25
         private const val KEEP_ERROR_DEG = 35
         private const val MIN_LOCK_SPREAD_DEG = 30.0
@@ -66,6 +68,8 @@ class DualMicDirectionSolver(
         val clear: Boolean,
         val highLowTiltDb: Double,
         val clipped: Boolean = false,
+        val weight: Double = 1.0,
+        val singleChirp: Boolean = false,
     )
 
     data class DistanceSample(
@@ -114,7 +118,9 @@ class DualMicDirectionSolver(
     @Synchronized
     fun addCone(obs: ConeObservation): Boolean {
         if (abs(obs.pathDiffCm) > MAX_ACCEPTED_CM) return false
-        if (obs.sharpness < 2.2 || obs.chirpsAgree < 2) return false
+        if (obs.sharpness < 2.2) return false
+        if (!obs.singleChirp && obs.chirpsAgree < 2) return false
+        if (obs.weight <= 0.0) return false
         cones.addLast(obs)
         while (cones.size > MAX_OBS) cones.removeFirst()
         return true
@@ -153,9 +159,10 @@ class DualMicDirectionSolver(
             validCones += c
             axisAngles += OrientationHistory.norm360(atan2(c.micX, c.micY) * 180.0 / PI)
             val ageMs = max(0L, nowMs - c.atMs).toDouble()
-            timeWeights += exp(-ln(2.0) * ageMs / halfLifeMs)
+            timeWeights += c.weight * exp(-ln(2.0) * ageMs / halfLifeMs)
         }
         val usedCones = validCones.size
+        val effectiveWeightSum = validCones.sumOf { it.weight }
 
         // Cap per-direction evidence density so lingering in one heading cannot overwhelm prior headings
         // or falsely inflate confidence. Uses full 0..180° heading separation so front != back.
@@ -173,6 +180,7 @@ class DualMicDirectionSolver(
             val effWeight = if (dirDensity > MAX_DIR_EVIDENCE) baseW * (MAX_DIR_EVIDENCE / dirDensity) else baseW
 
             var sigma = when {
+                c.singleChirp -> SINGLE_CHIRP_SIGMA_CM
                 c.chirpsAgree >= 4 && c.sharpness >= 4.0 -> 1.7
                 c.chirpsAgree >= 4 -> 2.1
                 c.chirpsAgree >= 3 -> 2.6
@@ -253,9 +261,10 @@ class DualMicDirectionSolver(
             ceil(hypot(rawErrDeg.toDouble(), ERROR_FLOOR_DEG)).toInt().coerceIn(2, 180)
         }
         val spread = angularDiversity(axisAngles)
-        // Require phone rotation (axisSpread >= 30°) so straight-ahead endfire cannot self-lock without turning.
-        // Compare lock/keep thresholds against rawErrDeg so the 8° display floor does not slow locking.
-        val canLock = usedCones >= 2 && spread >= MIN_LOCK_SPREAD_DEG
+        // Require phone rotation (axisSpread >= 30°) and ~2 slots worth of evidence (weight >= 1.75)
+        // so per-chirp 0.25-weight updates preserve the exact same lock rigor as whole-slot updates (#42 A).
+        val effectiveConeCount = if (usedCones == 0) 0 else max(1, kotlin.math.round(effectiveWeightSum).toInt())
+        val canLock = effectiveWeightSum >= 1.75 && spread >= MIN_LOCK_SPREAD_DEG
         locked = canLock && rawErrDeg <= if (locked) KEEP_ERROR_DEG else LOCK_ERROR_DEG
         val bimodal = !locked && usedCones > 0 && detectBimodal(prob, maxProb)
 
@@ -268,7 +277,7 @@ class DualMicDirectionSolver(
             rawErrorDeg = rawErrDeg,
             locked = locked,
             bimodal = bimodal,
-            coneCount = usedCones,
+            coneCount = effectiveConeCount,
             axisSpreadDeg = spread,
             meters = latestDist?.meters,
             blocked = latestDist?.blocked ?: false,

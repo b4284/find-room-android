@@ -117,6 +117,13 @@ class RendezvousControllerTest {
         assertTrue(
             ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 6.0, 100.0, 6.2, 2_000L),
         )
+        // Indoor GPS drift while motionless (selfAcc=100m, peerAcc=45m): drifting to 88m and back to 22m MUST NOT re-arm!
+        assertFalse(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 88.0, 100.0, 45.0, 2_500L),
+        )
+        assertFalse(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 22.0, 100.0, 13.8, 2_800L),
+        )
 
         // Multi-peer room (2 eligible web peers) before user selects -> does NOT auto-trigger
         assertFalse(

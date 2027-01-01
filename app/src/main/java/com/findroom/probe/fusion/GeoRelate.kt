@@ -149,6 +149,22 @@ object GeoRelate {
         else -> "${m.toInt()} 公尺"
     }
 
+    /** Compact distance badge for radar dots and corner HUD (e.g. "18m", "200m", "1.2km", "<30m"). */
+    fun formatCompactDistance(r: Relation): String {
+        if (r.mode == Mode.NEAR) return "<${formatCompactMeters(r.distM + r.radiusM)}"
+        return formatCompactMeters(r.distM)
+    }
+
+    fun formatCompactMeters(m: Double): String {
+        if (!m.isFinite() || m < 0.0) return "—"
+        return when {
+            m < 100.0 -> "${max(1, m.roundToInt())}m"
+            m < 995.0 -> "${((m / 10.0).roundToInt() * 10)}m"
+            m < 9950.0 -> String.format("%.1fkm", m / 1000.0)
+            else -> "${(m / 1000.0).roundToInt()}km"
+        }
+    }
+
     fun describeDistance(r: Relation): String {
         if (r.mode == Mode.NEAR) return "${formatMeters(r.distM + r.radiusM)}內"
         if (r.mode == Mode.ARROW || r.mode == Mode.RING || r.isSound) return "約 ${formatMeters(r.distM)}"

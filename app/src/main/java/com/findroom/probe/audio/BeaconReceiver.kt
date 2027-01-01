@@ -49,9 +49,14 @@ class BeaconReceiver(
         const val MISSES_TO_UNLOCK = 3
         const val WIDE_MISSES_TO_DROP_BASE = 2
         const val WIDE_PRE_S = 0.85
+        const val WIDE_EARLY_POST_S = 0.55
         const val WIDE_POST_S = 1.35
         const val EXTRA_WIDE_PRE_S = 1.20
         const val EXTRA_WIDE_POST_S = 1.80
+        private const val CHIRP_SEARCH_LOCKED_S = 0.040
+        private const val CHIRP_SEARCH_VERIFY_S = 0.075
+        private const val CHIRP_SEARCH_TIGHT_S = 0.025
+        private const val CHIRP_POST_PAD_S = 0.025
         private const val SLICE_PRE_PAD_S = 0.06
         private const val SLICE_POST_PAD_S = 0.05
 
@@ -161,6 +166,15 @@ class BeaconReceiver(
         }
     }
 
+    data class ChirpEvent(
+        val slot: Int,
+        val chirpIndex: Int,
+        val atNano: Long,
+        val band: RangingEngine.Band,
+        val searchState: ClockTracker.State,
+        val tdoa: RangingEngine.SingleChirpTdoa,
+    )
+
     data class SlotEvent(
         val slot: Int,
         val atNano: Long,
@@ -173,9 +187,13 @@ class BeaconReceiver(
         val snrDb: Int,
         val speedMps: Double,
         val error: String?,
+        val streamedPerChirp: Boolean = false,
+        val chirpSharpnesses: DoubleArray = DoubleArray(0),
+        val earlyWideHit: Boolean = false,
     )
 
     interface Listener {
+        fun onChirpResult(event: ChirpEvent) {}
         fun onSlotResult(event: SlotEvent)
         fun onStatus(text: String)
         fun onError(text: String)
@@ -321,47 +339,142 @@ class BeaconReceiver(
     private fun runAnalyzer() {
         val rate = activeRecRate
         val trainFrames = (RangingEngine.TRAIN_S * rate).toLong()
+        val chirpFrames = (RangingEngine.SWEEP_S * rate).toLong()
         val prePadFrames = (SLICE_PRE_PAD_S * rate).toLong()
         val postPadFrames = (SLICE_POST_PAD_S * rate).toLong()
+        val chirpPostPadFrames = (CHIRP_POST_PAD_S * rate).toLong()
         val tracker = ClockTracker(rate)
 
         var slot = 0
         while (running.get() && slot < limit) {
             val defaultStartFrame = nanoToFrame(startNano, rate).toDouble()
             val win = tracker.windowFor(slot, defaultStartFrame)
+            val sig = signalForSlot(slot)
             val sliceStartFrame = max(0L, win.searchStartFrame - prePadFrames)
-            val sliceEndFrame = win.searchEndFrame + trainFrames + postPadFrames
 
-            if (!waitRecorded(sliceEndFrame, rate)) break
+            var earlyRes: RangingEngine.OneWaySlotResult? = null
+            var earlySliceStart = sliceStartFrame
+            var earlyWideHit = false
+            val streamedPerChirp = (win.state == ClockTracker.State.VERIFYING || win.state == ClockTracker.State.LOCKED)
+            val chirpSharpList = mutableListOf<Double>()
 
-            if (totalRecordedFrames - sliceStartFrame >= ringCapacity - rate / 4) {
-                tracker.onMissed()
-                listener.onSlotResult(
-                    SlotEvent(slot, System.nanoTime(), band, false, win.state, null, null, false, 0, 0.0, "slow"),
-                )
-                slot++
-                continue
+            // #42 B: In WIDE state, try an early search pass as soon as +0.55 s is recorded
+            // (~0.8 s faster first lock!). Only wait until +1.35 s if the early pass misses.
+            if (win.state == ClockTracker.State.WIDE) {
+                val earlySearchEnd = min(win.searchEndFrame, win.expectedFrame.toLong() + (WIDE_EARLY_POST_S * rate).toLong())
+                val earlyEndFrame = earlySearchEnd + trainFrames + postPadFrames
+                if (earlySearchEnd < win.searchEndFrame) {
+                    if (!waitRecorded(earlyEndFrame, rate)) break
+                    if (totalRecordedFrames - sliceStartFrame < ringCapacity - rate / 4) {
+                        val (eCh0, eCh1) = copyStereoSlice(sliceStartFrame, earlyEndFrame)
+                        val eLocalFrom = (win.searchStartFrame - sliceStartFrame).toInt()
+                        val eLocalTo = (earlySearchEnd - sliceStartFrame).toInt()
+                        val cand = RangingEngine.analyzeOneWaySlot(
+                            ch0Top = eCh0,
+                            ch1Bottom = eCh1,
+                            sampleRate = rate,
+                            signal = sig,
+                            band = band,
+                            searchFromSample = eLocalFrom,
+                            searchToSample = eLocalTo,
+                        )
+                        if (cand.other.error == null && cand.other.at != null) {
+                            earlyRes = cand
+                            earlySliceStart = sliceStartFrame
+                            earlyWideHit = true
+                        }
+                    }
+                }
+            } else if (streamedPerChirp) {
+                // #42 A: In VERIFYING & LOCKED, analyze each of the 4 chirps right as it finishes (~0.25 s latency!)
+                var runningSlotStart = win.expectedFrame
+                var narrowed = false
+                for (k in 0 until RangingEngine.COUNT) {
+                    if (!running.get()) break
+                    val tone = sig[k]
+                    val halfS = when {
+                        narrowed -> CHIRP_SEARCH_TIGHT_S
+                        win.state == ClockTracker.State.LOCKED -> CHIRP_SEARCH_LOCKED_S
+                        else -> CHIRP_SEARCH_VERIFY_S
+                    }
+                    val halfFrames = (halfS * rate).toLong()
+                    val expChirpStart = (runningSlotStart + tone.at * rate).toLong()
+                    val cSearchFrom = max(0L, expChirpStart - halfFrames)
+                    val cSearchTo = expChirpStart + halfFrames
+                    val cSliceStart = max(0L, cSearchFrom - (0.015 * rate).toLong())
+                    val cSliceEnd = cSearchTo + chirpFrames + chirpPostPadFrames
+                    if (!waitRecorded(cSliceEnd, rate)) break
+                    if (totalRecordedFrames - cSliceStart >= ringCapacity - rate / 4) continue
+
+                    val (c0, c1) = copyStereoSlice(cSliceStart, cSliceEnd)
+                    val chirpTdoa = RangingEngine.measureSingleChirpStereoTdoa(
+                        ch0Top = c0,
+                        ch1Bottom = c1,
+                        sampleRate = rate,
+                        chirpIndex = k,
+                        rising = tone.rising,
+                        band = band,
+                        searchFromSample = (cSearchFrom - cSliceStart).toInt(),
+                        searchToSample = (cSearchTo - cSliceStart).toInt(),
+                    )
+                    if (chirpTdoa != null) {
+                        chirpSharpList += chirpTdoa.sharpness
+                        val absChirpStart = cSliceStart + chirpTdoa.arrivalSample
+                        if (chirpTdoa.sharpness >= 2.2 && chirpTdoa.snrDb >= 14) {
+                            runningSlotStart = absChirpStart - tone.at * rate
+                            narrowed = true
+                        }
+                        val chirpMidNano = frameToNano(absChirpStart + 0.5 * RangingEngine.SWEEP_S * rate, rate)
+                        listener.onChirpResult(
+                            ChirpEvent(
+                                slot = slot,
+                                chirpIndex = k,
+                                atNano = chirpMidNano,
+                                band = band,
+                                searchState = win.state,
+                                tdoa = chirpTdoa,
+                            ),
+                        )
+                    }
+                }
+                if (!running.get()) break
             }
 
-            val (ch0, ch1) = copyStereoSlice(sliceStartFrame, sliceEndFrame)
-            val sig = signalForSlot(slot)
-            val localFrom = (win.searchStartFrame - sliceStartFrame).toInt()
-            val localTo = (win.searchEndFrame - sliceStartFrame).toInt()
-
-            val res = RangingEngine.analyzeOneWaySlot(
-                ch0Top = ch0,
-                ch1Bottom = ch1,
-                sampleRate = rate,
-                signal = sig,
-                band = band,
-                searchFromSample = localFrom,
-                searchToSample = localTo,
-            )
+            val res: RangingEngine.OneWaySlotResult
+            val usedSliceStart: Long
+            if (earlyRes != null) {
+                res = earlyRes
+                usedSliceStart = earlySliceStart
+            } else {
+                val sliceEndFrame = win.searchEndFrame + trainFrames + postPadFrames
+                if (!waitRecorded(sliceEndFrame, rate)) break
+                if (totalRecordedFrames - sliceStartFrame >= ringCapacity - rate / 4) {
+                    tracker.onMissed()
+                    listener.onSlotResult(
+                        SlotEvent(slot, System.nanoTime(), band, false, win.state, null, null, false, 0, 0.0, "slow", streamedPerChirp, chirpSharpList.toDoubleArray()),
+                    )
+                    slot++
+                    continue
+                }
+                val (ch0, ch1) = copyStereoSlice(sliceStartFrame, sliceEndFrame)
+                val localFrom = (win.searchStartFrame - sliceStartFrame).toInt()
+                val localTo = (win.searchEndFrame - sliceStartFrame).toInt()
+                res = RangingEngine.analyzeOneWaySlot(
+                    ch0Top = ch0,
+                    ch1Bottom = ch1,
+                    sampleRate = rate,
+                    signal = sig,
+                    band = band,
+                    searchFromSample = localFrom,
+                    searchToSample = localTo,
+                )
+                usedSliceStart = sliceStartFrame
+            }
             if (!running.get()) break
 
             val otherAt = res.other.at
             if (res.other.error == null && otherAt != null) {
-                val absStartFrame = sliceStartFrame + otherAt
+                val absStartFrame = usedSliceStart + otherAt
                 tracker.onHeard(slot, absStartFrame)
 
                 val estSlot0Ms = ((absStartFrame - plan(slot) * rate) - defaultStartFrame) * 1000.0 / rate
@@ -379,11 +492,14 @@ class BeaconReceiver(
                         snrDb = res.other.snrDb,
                         speedMps = res.other.speedMps,
                         error = null,
+                        streamedPerChirp = streamedPerChirp,
+                        chirpSharpnesses = chirpSharpList.toDoubleArray(),
+                        earlyWideHit = earlyWideHit,
                     ),
                 )
                 Log.d(
                     TAG,
-                    "band=${band.wireName} slot=$slot state=${win.state}->${tracker.state} HEARD s0=${"%.0f".format(estSlot0Ms)}ms snr=${res.other.snrDb}dB spd=${res.other.speedMps} tdoa=${res.directTdoa?.pathDiffCm}cm(${res.directTdoa?.chirpsAgree}/4)",
+                    "band=${band.wireName} slot=$slot state=${win.state}->${tracker.state} HEARD${if (earlyWideHit) "(early)" else ""} s0=${"%.0f".format(estSlot0Ms)}ms snr=${res.other.snrDb}dB spd=${res.other.speedMps} tdoa=${res.directTdoa?.pathDiffCm}cm(${res.directTdoa?.chirpsAgree}/4)",
                 )
             } else {
                 tracker.onMissed()
@@ -400,6 +516,8 @@ class BeaconReceiver(
                         snrDb = res.other.snrDb,
                         speedMps = res.other.speedMps,
                         error = "other${res.other.error ?: ""}",
+                        streamedPerChirp = streamedPerChirp,
+                        chirpSharpnesses = chirpSharpList.toDoubleArray(),
                     ),
                 )
                 Log.d(

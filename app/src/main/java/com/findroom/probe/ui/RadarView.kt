@@ -73,6 +73,13 @@ class RadarView @JvmOverloads constructor(
     private var compassHeadingDeg: Double? = null
     private var compassConfident: Boolean = true
     private var rangeMeters: Double = 20.0
+    private var lastChirpPulseMs: Long = 0L
+
+    private val chirpPulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(140, 52, 211, 153)
+        style = Paint.Style.STROKE
+        strokeWidth = 6.5f
+    }
 
     private val drawnDots = ArrayList<DrawnDot>(16)
     private var drawnDotCount = 0
@@ -224,9 +231,25 @@ class RadarView @JvmOverloads constructor(
         isFakeBoldText = true
     }
 
+    private val dotDistBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(215, 10, 15, 12)
+        style = Paint.Style.FILL
+    }
+    private val dotDistTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#E5F0EA")
+        textAlign = Paint.Align.CENTER
+        textSize = 24f
+        isFakeBoldText = true
+    }
+    private val distTagRect = RectF()
     private val heatRect = RectF()
     private val wedgeRect = RectF()
     private val path = Path()
+
+    fun pulseChirp(nowMs: Long = System.currentTimeMillis()) {
+        lastChirpPulseMs = nowMs
+        postInvalidateOnAnimation()
+    }
 
     fun update(
         peerMarks: List<PeerMark>,
@@ -306,7 +329,7 @@ class RadarView @JvmOverloads constructor(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val radius = min(cx, cy) * 0.90f
+        val radius = min(cx, cy) * 0.935f
         if (radius <= 20f) return
 
         ensureDialGeometry(cx, cy, radius)
@@ -320,6 +343,14 @@ class RadarView @JvmOverloads constructor(
         canvas.drawLine(cx - radius * 0.96f, cy, cx + radius * 0.96f, cy, subtleRingPaint)
         canvas.drawLine(cx, cy - radius * 0.96f, cx, cy + radius * 0.96f, subtleRingPaint)
         canvas.drawCircle(cx, cy, radius, bezelPaint)
+
+        // Subtle outer bezel shimmer on each received chirp (#42 C: live hearing feedback without faking certainty)
+        val pulseElapsed = System.currentTimeMillis() - lastChirpPulseMs
+        if (lastChirpPulseMs > 0L && pulseElapsed in 0L..259L) {
+            val frac = 1f - (pulseElapsed / 260f)
+            chirpPulsePaint.alpha = (155f * frac * frac).toInt().coerceIn(0, 155)
+            canvas.drawCircle(cx, cy, radius, chirpPulsePaint)
+        }
 
         // Fixed 12-o'clock forward lubber mark
         val lubW = radius * 0.028f
@@ -383,14 +414,15 @@ class RadarView @JvmOverloads constructor(
             val step = DualMicDirectionSolver.STEP_DEG.toFloat()
             val isRetained = !showLiveHeatmap
             val isLocked = showLiveHeatmap && est!!.locked
+            val retainedFade = if (isRetained) retainedOpacityFactor(focus?.acoustic?.ageMs ?: 0L) else 1f
             for (i in activeHeatmap.indices) {
                 val p = activeHeatmap[i].coerceIn(0f, 1f)
                 if (p < 0.08f) continue
                 val intensity = p.pow(1.35f)
-                val maxAlpha = if (isRetained) 140f else 240f
-                val alpha = (intensity * maxAlpha).toInt().coerceIn(if (isRetained) 12 else 18, maxAlpha.toInt())
+                val maxAlpha = if (isRetained) (165f * retainedFade).coerceAtLeast(35f) else 240f
+                val alpha = (intensity * maxAlpha).toInt().coerceIn(if (isRetained) 10 else 18, maxAlpha.toInt())
                 heatPaint.color = when {
-                    isRetained -> Color.argb(alpha, 94, 234, 212) // Muted teal after stop
+                    isRetained -> Color.argb(alpha, 94, 234, 212) // Muted teal fading smoothly with age
                     isLocked -> Color.argb(alpha, 52, 211, 153)   // Vibrant emerald when locked / hold
                     else -> Color.argb(alpha, 56, 189, 248)       // Crisp sky-cyan while converging
                 }
@@ -437,6 +469,7 @@ class RadarView @JvmOverloads constructor(
                         relDeg = relDeg,
                         errDeg = ac.errorDeg.toFloat().coerceIn(6f, 65f),
                         retained = true,
+                        retainedAgeMs = ac.ageMs,
                         letter = focus.letter,
                         drawDot = focus.rel == null,
                     )
@@ -468,12 +501,14 @@ class RadarView @JvmOverloads constructor(
                         color = Color.parseColor("#10B981"),
                         selected = true,
                         hollowDashed = false,
+                        distLabel = rel?.let { GeoRelate.formatCompactDistance(it) }
+                            ?: ac.distM?.let { GeoRelate.formatCompactMeters(it) },
                     )
                     continue
                 }
                 if (rel == null || rel.mode == GeoRelate.Mode.RING) continue
                 val angleDeg = OrientationHistory.norm360(rel.bearingDeg - (heading ?: 0.0))
-                val clampedR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.94).toFloat()
+                val clampedR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.92).toFloat()
                 val rad = angleDeg * PI / 180.0
                 val tx = cx + clampedR * sin(rad).toFloat()
                 val ty = cy - clampedR * cos(rad).toFloat()
@@ -489,6 +524,7 @@ class RadarView @JvmOverloads constructor(
                     color = dotColor,
                     selected = m.selected,
                     hollowDashed = m.stale || vague,
+                    distLabel = GeoRelate.formatCompactDistance(rel),
                 )
             }
         }
@@ -552,6 +588,12 @@ class RadarView @JvmOverloads constructor(
         }
     }
 
+    private fun retainedOpacityFactor(ageMs: Long): Float {
+        // Freshly stopped -> 1.0, smoothly fades to 0.30 over 120 seconds so radar conveys age visually!
+        val sec = (ageMs / 1000f).coerceAtLeast(0f)
+        return (1f - (sec / 120f) * 0.70f).coerceIn(0.30f, 1f)
+    }
+
     private fun drawAcousticPointer(
         canvas: Canvas,
         cx: Float,
@@ -561,16 +603,24 @@ class RadarView @JvmOverloads constructor(
         relDeg: Float,
         errDeg: Float,
         retained: Boolean,
+        retainedAgeMs: Long = 0L,
         letter: String,
         drawDot: Boolean,
     ) {
+        val fade = if (retained) retainedOpacityFactor(retainedAgeMs) else 1f
         val wedgeR = radius * 0.86f
         wedgeRect.set(cx - wedgeR, cy - wedgeR, cx + wedgeR, cy + wedgeR)
-        wedgePaint.color = if (retained) Color.argb(38, 94, 234, 212) else Color.argb(68, 52, 211, 153)
+        wedgePaint.color = if (retained) {
+            Color.argb((48f * fade).toInt().coerceIn(14, 52), 94, 234, 212)
+        } else {
+            Color.argb(68, 52, 211, 153)
+        }
         canvas.drawArc(wedgeRect, relDeg - 90f - errDeg, errDeg * 2f, true, wedgePaint)
 
         if (distR > radius * 0.24f) {
             if (retained) {
+                ghostArrowPaint.alpha = (185f * fade).toInt().coerceIn(55, 185)
+                ghostHeadPaint.alpha = (200f * fade).toInt().coerceIn(65, 200)
                 drawArrowShaft(canvas, cx, cy, radius, distR, relDeg, ghostArrowPaint, ghostHeadPaint)
             } else {
                 arrowPaint.color = Color.parseColor("#34D399")
@@ -589,9 +639,10 @@ class RadarView @JvmOverloads constructor(
                 y = ty,
                 radius = radius,
                 letter = letter,
-                color = Color.parseColor("#5EEAD4"),
+                color = Color.argb((220f * fade).toInt().coerceIn(75, 220), 94, 234, 212),
                 selected = false,
                 hollowDashed = true,
+                distLabel = null,
             )
         }
     }
@@ -638,8 +689,9 @@ class RadarView @JvmOverloads constructor(
         color: Int,
         selected: Boolean,
         hollowDashed: Boolean,
+        distLabel: String? = null,
     ) {
-        val dotR = radius * (if (selected) 0.086f else 0.072f)
+        val dotR = radius * (if (selected) 0.082f else 0.068f)
         if (id.isNotEmpty()) {
             if (drawnDotCount < drawnDots.size) {
                 drawnDots[drawnDotCount].apply {
@@ -655,9 +707,9 @@ class RadarView @JvmOverloads constructor(
 
         if (selected) {
             selectedRingPaint.color = withAlpha(color, 175)
-            canvas.drawCircle(x, y, dotR + 7f, selectedRingPaint)
+            canvas.drawCircle(x, y, dotR + 6.5f, selectedRingPaint)
         }
-        canvas.drawCircle(x, y, dotR + 3.5f, dotHaloPaint)
+        canvas.drawCircle(x, y, dotR + 3.2f, dotHaloPaint)
         if (hollowDashed) {
             dotFillPaint.color = Color.parseColor("#111A15")
             canvas.drawCircle(x, y, dotR, dotFillPaint)
@@ -673,6 +725,20 @@ class RadarView @JvmOverloads constructor(
         letterPaint.textSize = dotR * 1.12f
         val textOffset = (letterPaint.descent() + letterPaint.ascent()) / 2f
         canvas.drawText(letter, x, y - textOffset, letterPaint)
+
+        // Compact distance pill directly beneath the peer dot on the radar
+        if (!distLabel.isNullOrEmpty()) {
+            dotDistTextPaint.textSize = radius * (if (selected) 0.062f else 0.054f)
+            dotDistTextPaint.color = if (hollowDashed) Color.parseColor("#9DB0A5") else Color.parseColor("#ECF5F0")
+            val tw = dotDistTextPaint.measureText(distLabel)
+            val padH = radius * 0.028f
+            val pillH = dotDistTextPaint.textSize * 1.38f
+            val py = y + dotR + pillH * 0.56f + 3f
+            distTagRect.set(x - tw / 2f - padH, py - pillH / 2f, x + tw / 2f + padH, py + pillH / 2f)
+            canvas.drawRoundRect(distTagRect, pillH / 2f, pillH / 2f, dotDistBgPaint)
+            val dOff = (dotDistTextPaint.descent() + dotDistTextPaint.ascent()) / 2f
+            canvas.drawText(distLabel, x, py - dOff, dotDistTextPaint)
+        }
     }
 
     private fun drawCompassBezel(
@@ -746,7 +812,7 @@ class RadarView @JvmOverloads constructor(
         northTextPaint.alpha = alpha
         northBadgeStrokePaint.alpha = if (confident) 180 else 95
 
-        val tipR = radius * 1.065f
+        val tipR = radius * 1.052f
         val baseR = radius * 0.915f
         val halfW = radius * 0.056f
         val tipX = cx + tipR * sinN

@@ -76,7 +76,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.8.1-rendezvous"
+        private const val APP_VERSION = "1.9.0-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -256,6 +256,11 @@ class MainActivity : AppCompatActivity() {
             refreshRadarFrame()
             mainHandler.postDelayed(this, 33L) // ~30 FPS smooth radar rotation
         }
+    }
+
+    private val hideToastRunnable = Runnable {
+        txtToast.visibility = View.GONE
+        txtDevToast.visibility = View.GONE
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -684,7 +689,9 @@ class MainActivity : AppCompatActivity() {
 
         panelJoin.visibility = View.GONE
         panelRoom.visibility = View.VISIBLE
+        txtRoomState.visibility = View.VISIBLE
         btnLeave.visibility = View.VISIBLE
+        renderRoomState()
         renderPeerBar()
         showToast("")
     }
@@ -720,20 +727,25 @@ class MainActivity : AppCompatActivity() {
         userSelectedPeer = false
         panelRoom.visibility = View.GONE
         panelDev.visibility = View.GONE
+        txtRoomState.visibility = View.INVISIBLE
         btnLeave.visibility = View.GONE
         panelJoin.visibility = View.VISIBLE
     }
 
     private fun renderRoomState() {
-        val base = roomConnDetail.ifEmpty { "連線中…" }
         val raw = gpsTracker.bestRawFix()
         val locTag = when {
-            !isActivityResumed -> "已暫停分享位置"
-            !gpsTracker.hasPermission() -> "未開啟定位"
-            raw != null -> "位置分享中（±${raw.accM.roundToInt()}m）"
-            else -> "定位取得中…"
+            !isActivityResumed -> "已暫停"
+            !gpsTracker.hasPermission() -> "無定位"
+            raw != null -> "±${raw.accM.roundToInt()}m"
+            else -> "定位中…"
         }
-        txtRoomState.text = "$base · $locTag"
+        val connTag = when {
+            client?.isConnected() == true -> room?.code?.uppercase() ?: "線上"
+            roomConnDetail.isNotEmpty() -> roomConnDetail
+            else -> "連線中…"
+        }
+        txtRoomState.text = "$connTag · $locTag"
     }
 
     private fun colorForPeer(peerId: String): Int {
@@ -1000,8 +1012,8 @@ class MainActivity : AppCompatActivity() {
             txtPeerAvatar.text = "?"
             txtPeerAvatar.setTextColor(0xFF34D399.toInt())
             txtPeerAvatar.setBackgroundResource(R.drawable.bg_avatar_circle)
-            txtPeerInfo.text = "等待對方加入房間…"
-            txtPeerSub.text = "請讓對方開著網頁在同一個房間"
+            txtPeerInfo.text = "等待對方加入…"
+            txtPeerSub.text = ""
             btnSoundFind.isEnabled = seekPhase != "idle"
             btnBeacon.isEnabled = false
             updateBeaconButtonState(System.currentTimeMillis(), force = true)
@@ -1010,20 +1022,19 @@ class MainActivity : AppCompatActivity() {
         }
         val kindTag = if (p.isApp) "App" else "網頁"
         val stateText = when {
-            !p.online -> "已斷線"
-            p.away -> "螢幕關閉／背景"
-            p.beacon != null -> "$kindTag · 閃光發聲中"
-            p.isApp -> "$kindTag · 暫僅支援找網頁端"
-            p.soundOk -> "$kindTag · 支援無聲找"
-            else -> "$kindTag · 僅 GPS／閃光"
+            !p.online -> "斷線"
+            p.away -> "背景"
+            p.beacon != null -> "閃光中"
+            p.isApp -> "App"
+            else -> kindTag
         }
         val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
         if (eligibleCount >= 2 && !userSelectedPeer && seekPhase == "idle") {
             txtPeerAvatar.text = "${peers.size}"
             txtPeerAvatar.setTextColor(0xFF34D399.toInt())
             txtPeerAvatar.setBackgroundResource(R.drawable.bg_avatar_circle)
-            txtPeerInfo.text = "請選擇要找的對象"
-            txtPeerSub.text = "房內共有 ${peers.size} 位成員 · 點雷達或此處切換"
+            txtPeerInfo.text = "選擇對象"
+            txtPeerSub.text = "房內 ${peers.size} 人"
         } else {
             val pColor = colorForPeer(p.id)
             txtPeerAvatar.text = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
@@ -1186,12 +1197,7 @@ class MainActivity : AppCompatActivity() {
 
         btnSoundFind.text = "取消等待"
         btnResetSolver.text = "重置"
-        txtBigDirection.text = if (isAuto) {
-            "進入 50 公尺內，自動請 ${peer.name} 開啟無聲定位…"
-        } else {
-            "已送出請求，請在 ${peer.name} 的手機按「同意」…"
-        }
-        txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
+        setFloatingHint(if (isAuto) "自動連線中…" else "等待 ${peer.name} 回應…", 0xFF7DD3FC.toInt())
         lastTdoaSummary = if (isAuto) "自動觸發單向無聲定位…" else "等待對方同意並開始單向發聲…"
         txtTelemetry.text = lastTdoaSummary
         renderPeerBar()
@@ -1581,9 +1587,7 @@ class MainActivity : AppCompatActivity() {
 
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
-        txtBigDistance.text = "雙麥測向中"
-        txtBigDirection.text = "已回應 $senderName，準備聽對方的聲音…"
-        txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
+        setFloatingHint("準備接收對方聲音…", 0xFF7DD3FC.toInt())
         lastTdoaSummary = "等待對方發起排程…"
         txtTelemetry.text = lastTdoaSummary
         renderPeerBar()
@@ -1624,8 +1628,7 @@ class MainActivity : AppCompatActivity() {
         val runRec = beginNewRunRecord("beacon", band)
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
-        txtBigDistance.text = "單向 ${band.label}"
-        txtBigDirection.text = if (isUpdatingBurst) "更新方向中…" else "單向收音中（${band.label}）…輕轉手機 45° 鎖定方向"
+        setFloatingHint(if (isUpdatingBurst) "更新方向中…" else "慢慢轉動手機", 0xFF7DD3FC.toInt())
         renderPeerBar()
 
         lateinit var created: BeaconReceiver
@@ -1634,13 +1637,68 @@ class MainActivity : AppCompatActivity() {
             band = band,
             sendRelayMessage = { body -> c.sendMessage(partnerId, body) },
             listener = object : BeaconReceiver.Listener {
+                override fun onChirpResult(event: BeaconReceiver.ChirpEvent) {
+                    val pose = orientation.poseAt(event.atNano) ?: orientation.latest
+                    val nowMs = System.currentTimeMillis()
+                    val accepted = if (pose != null) {
+                        solver.addCone(
+                            DualMicDirectionSolver.ConeObservation(
+                                atMs = nowMs,
+                                pathDiffCm = event.tdoa.pathDiffCm,
+                                micX = pose.micX,
+                                micY = pose.micY,
+                                micZ = pose.micZ,
+                                chirpsAgree = 1,
+                                sharpness = event.tdoa.sharpness,
+                                clear = event.tdoa.clear,
+                                highLowTiltDb = 0.0,
+                                clipped = event.tdoa.clipped,
+                                weight = DualMicDirectionSolver.SINGLE_CHIRP_WEIGHT,
+                                singleChirp = true,
+                            ),
+                        )
+                    } else {
+                        false
+                    }
+                    if (accepted) lastAdoptedConeMs = nowMs
+                    val est = solver.estimate(nowMs)
+                    if (est.locked && firstLockMs == null) firstLockMs = nowMs - seekStartedMs
+                    lastEstimate = est
+
+                    logEvent(
+                        "chirp_tdoa",
+                        JSONObject().apply {
+                            put("run", runRec.run)
+                            put("slot", event.slot)
+                            put("k", event.chirpIndex)
+                            put("band", event.band.wireName)
+                            put("state", event.searchState.name)
+                            put("pathDiffCm", round2(event.tdoa.pathDiffCm))
+                            put("sharp", round2(event.tdoa.sharpness))
+                            put("snrDb", event.tdoa.snrDb)
+                            put("clear", event.tdoa.clear)
+                            put("clipped", event.tdoa.clipped)
+                            put("accepted", accepted)
+                            put("estAz", round1(est.azimuthDeg))
+                            put("estErrRaw", est.rawErrorDeg)
+                            put("locked", est.locked)
+                            put("axisSpread", round1(est.axisSpreadDeg))
+                        },
+                    )
+                    runOnUiThread {
+                        if (beaconReceiver !== created || seekPhase != "on") return@runOnUiThread
+                        radarView.pulseChirp(nowMs)
+                    }
+                }
+
                 override fun onSlotResult(event: BeaconReceiver.SlotEvent) {
                     val pose = orientation.poseAt(event.atNano) ?: orientation.latest
                     val nowMs = System.currentTimeMillis()
 
                     var est: DualMicDirectionSolver.Estimate? = null
                     if (event.heard && event.tdoa != null) {
-                        if (pose != null) {
+                        // Avoid double-counting: VERIFYING/LOCKED already added 4x 0.25-weight single-chirp observations (#42 A)
+                        if (!event.streamedPerChirp && pose != null) {
                             val accepted = solver.addCone(
                                 DualMicDirectionSolver.ConeObservation(
                                     atMs = nowMs,
@@ -1664,6 +1722,7 @@ class MainActivity : AppCompatActivity() {
 
                     runOnUiThread {
                         if (beaconReceiver !== created || seekPhase != "on") return@runOnUiThread
+                        if (event.heard && !event.streamedPerChirp) radarView.pulseChirp(nowMs)
                         // Count reception rate starting from the first heard slot (exclude initial connection delay)
                         if (event.heard) {
                             if (firstHeardMs == null) firstHeardMs = nowMs - seekStartedMs
@@ -1723,6 +1782,12 @@ class MainActivity : AppCompatActivity() {
                                     put("chirpDiffsCm", JSONArray().apply {
                                         for (dCm in event.tdoa.chirpPathDiffsCm) put(round2(dCm))
                                     })
+                                    if (event.chirpSharpnesses.isNotEmpty()) {
+                                        put("chirpSharps", JSONArray().apply {
+                                            for (sVal in event.chirpSharpnesses) put(round2(sVal))
+                                        })
+                                    }
+                                    if (event.earlyWideHit) put("earlyWide", true)
                                     if (event.tdoa.ch0EnvCm.isNotEmpty()) {
                                         put("ch0Env", JSONArray().apply {
                                             for (v in event.tdoa.ch0EnvCm) put(round2(v))
@@ -1853,7 +1918,7 @@ class MainActivity : AppCompatActivity() {
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
         styleActionButtons()
-        txtBigDirection.text = if (isUpdatingBurst) "更新方向中…" else "收音中…平拿手機，微微轉手腕 45° 即可鎖定方向"
+        setFloatingHint(if (isUpdatingBurst) "更新方向中…" else "慢慢轉動手機", 0xFF7DD3FC.toInt())
 
         lateinit var created: DualMicRelay
         created = DualMicRelay(
@@ -1901,7 +1966,7 @@ class MainActivity : AppCompatActivity() {
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
         styleActionButtons()
-        txtBigDirection.text = "回應 $partnerName 中…微微轉手腕 45° 即可鎖定方向"
+        setFloatingHint("慢慢轉動手機", 0xFF7DD3FC.toInt())
 
         lateinit var created: DualMicRelay
         created = DualMicRelay(
@@ -2707,18 +2772,12 @@ class MainActivity : AppCompatActivity() {
             compassConfident = compassConfident,
         )
         renderPacketBadge(targetPeer, nowMs)
+        renderCornerDistance(displayEst, targetRel, targetPeer?.let { retainedAcousticByPeer[it.id] })
 
         if (seekPhase == "locked_hold" && displayEst != null) {
-            renderHeaderReadout(displayEst, targetRel)
+            // Direction & freshness are expressed visually on the radar -> keep screen clean!
+            setFloatingHint(null)
             val rel = OrientationHistory.norm180(displayEst.azimuthDeg - fwd)
-            val word = GeoRelate.relativeWord(rel)
-            val shareTag = if (lastSoundDirShared && compassTracker.isStable() && lockController.stepsSinceHold == 0) {
-                " · 已共享方向"
-            } else {
-                ""
-            }
-            txtBigDirection.text = String.format(Locale.US, "%s（±%d° · 靜音中%s）", word, displayEst.errorDeg, shareTag)
-            txtBigDirection.setTextColor(0xFF34D399.toInt())
 
             val ageSec = maxOf(0L, (nowMs - lockController.holdStartedMs) / 1000L)
             val steps = lockController.stepsSinceHold
@@ -2740,83 +2799,66 @@ class MainActivity : AppCompatActivity() {
         if (seekPhase == "idle") {
             val leftName = leftSelectedPeerName
             if (leftName != null) {
-                txtBigDistance.text = targetRel?.let { GeoRelate.describeDistance(it) } ?: "—"
-                txtBigDirection.text = "$leftName 離開了房間，請點雷達圓點或上方「切換」選其他對象"
-                txtBigDirection.setTextColor(0xFFFBBF24.toInt())
+                setFloatingHint("$leftName 離開了，點圓點或上方選對象", 0xFFFBBF24.toInt())
                 return
             }
             if (eligibleCount >= 2 && !userSelectedPeer) {
-                txtBigDistance.text = targetRel?.let { GeoRelate.describeDistance(it) } ?: "—"
-                txtBigDirection.text = "房內有 $eligibleCount 位對象，點雷達圓點或上方「切換」選對象"
-                txtBigDirection.setTextColor(0xFFFBBF24.toInt())
+                setFloatingHint("點雷達圓點或上方選對象", 0xFFFBBF24.toInt())
                 return
             }
-            val retained = targetPeer?.let { retainedAcousticByPeer[it.id] }
-            txtBigDistance.text = when {
-                targetRel != null -> GeoRelate.describeDistance(targetRel)
-                retained?.distM != null -> "約 ${GeoRelate.formatMeters(retained.distM)}"
-                targetPeer == null -> "—"
-                else -> "等待定位…"
-            }
-            if (retained != null && retained.azimuthDeg != null) {
-                val relRet = OrientationHistory.norm180(retained.azimuthDeg - fwd)
-                val word = GeoRelate.relativeWord(relRet)
-                val ageStr = GeoRelate.describeElapsedShort(nowMs - retained.stoppedAtMs)
-                txtBigDirection.text = "上次聲音方向：$word（$ageStr · ±${retained.errorDeg}°）"
-                txtBigDirection.setTextColor(0xFF5EEAD4.toInt())
-            } else if (targetRel != null && targetPeerGps != null) {
-                val dirWord = GeoRelate.describeDirection(targetRel, headingForDesc)
-                val ageTag = if (!targetRel.fresh) " · ${GeoRelate.describeAge(nowMs - targetPeerGps.fixTimeMs)}" else ""
-                val tail = when {
-                    targetPeer?.isApp == true -> " · App 對 App 暫不自動發聲"
-                    targetRel.distM > AutoBeaconController.AUTO_DIST_M -> " · 進 50m 自動無聲定位"
-                    autoBeacon.isSuppressed(targetPeer?.id ?: "") -> " · 可按「用聲音找」再測"
-                    else -> ""
-                }
-                txtBigDirection.text = "$dirWord$ageTag$tail"
-                txtBigDirection.setTextColor(if (!targetRel.fresh) 0xFF8B978F.toInt() else 0xFFFBBF24.toInt())
-            } else if (targetPeer != null) {
-                txtBigDirection.text = "等待對方定位，或按下方「用聲音找」"
-                txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
-            } else {
-                txtBigDirection.text = "房間裡還沒有其他人"
-                txtBigDirection.setTextColor(0xFF9AB3A4.toInt())
-            }
+            // Radar itself shows all dots, distances, blur circles & fading ghost arrow -> no redundant text!
+            setFloatingHint(null)
             return
         }
 
         if (seekPhase != "on" || liveEst == null) return
 
-        renderHeaderReadout(displayEst ?: liveEst, targetRel)
-
         if (liveEst.locked) {
+            setFloatingHint(null)
             val rel = OrientationHistory.norm180(liveEst.azimuthDeg - fwd)
-            val word = GeoRelate.relativeWord(rel)
-            val shareTag = if (lastSoundDirShared && compassTracker.isStable()) " · 已共享方向" else ""
-            txtBigDirection.text = String.format(Locale.US, "%s（±%d°%s）", word, liveEst.errorDeg, shareTag)
-            txtBigDirection.setTextColor(0xFF34D399.toInt())
-
             if (abs(rel) <= 12.0 && nowMs - lastHapticMs > 1800L) {
                 lastHapticMs = nowMs
                 hapticClick()
             }
         } else {
-            txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
-            val gpsHint = if (targetRel != null && targetRel.mode != GeoRelate.Mode.NEAR && headingForDesc != null) {
-                "（GPS ${GeoRelate.describeDirection(targetRel, headingForDesc)}）"
-            } else {
-                ""
+            // Only show concise actionable prompt when user needs to turn/level the phone (#42 C)
+            val hint = when {
+                pose != null && pose.horizAperture < 0.35 -> "請稍微放平手機"
+                (heardSlots >= 1 || liveEst.coneCount > 0) && liveEst.axisSpreadDeg < 30.0 -> "再往左右轉一點就能鎖定"
+                heardSlots >= 1 && (liveEst.coneCount == 0 || liveEst.rawErrorDeg > 45 || liveEst.bimodal) -> "慢慢轉動手機"
+                else -> null
             }
-            txtBigDirection.text = when {
-                isUpdatingBurst && liveEst.coneCount == 0 && heardSlots < 2 -> "更新方向中…（正在聽對方的聲音）"
-                pose != null && pose.horizAperture < 0.35 -> "手機太直立，請稍微放平一點（斜拿或平拿）"
-                heardSlots >= 2 && liveEst.coneCount == 0 -> "已經聽到對方，請慢慢轉$gpsHint"
-                liveEst.coneCount > 0 && liveEst.axisSpreadDeg < 30.0 -> "已經聽到對方，請慢慢轉（已轉 ${liveEst.axisSpreadDeg.roundToInt()}°）$gpsHint"
-                liveEst.coneCount > 0 && liveEst.rawErrorDeg > 45 -> "已經聽到對方，請慢慢轉$gpsHint"
-                liveEst.bimodal -> "已測出候選方向，繼續慢慢轉即可鎖定"
-                liveEst.coneCount > 0 -> "收集中（±${liveEst.errorDeg}°）— 繼續慢慢轉動"
-                else -> "正在聽對方發聲…$gpsHint"
-            }
+            setFloatingHint(hint, 0xFF7DD3FC.toInt())
+        }
+    }
+
+    private fun setFloatingHint(text: String?, color: Int = 0xFF7DD3FC.toInt()) {
+        if (text.isNullOrEmpty() || txtToast.visibility == View.VISIBLE) {
+            txtBigDirection.visibility = View.GONE
+        } else {
+            txtBigDirection.text = text
+            txtBigDirection.setTextColor(color)
+            txtBigDirection.visibility = View.VISIBLE
+        }
+    }
+
+    private fun renderCornerDistance(
+        est: DualMicDirectionSolver.Estimate?,
+        targetRel: GeoRelate.Relation?,
+        retained: RetainedAcoustic?,
+    ) {
+        val text = when {
+            est != null && est.aroundMeters != null && est.blocked -> "繞行 ${GeoRelate.formatCompactMeters(est.aroundMeters)}"
+            est != null && est.meters != null -> GeoRelate.formatCompactMeters(est.meters)
+            targetRel != null -> GeoRelate.formatCompactDistance(targetRel)
+            retained?.distM != null -> GeoRelate.formatCompactMeters(retained.distM)
+            else -> null
+        }
+        if (text == null) {
+            txtBigDistance.visibility = View.GONE
+        } else {
+            txtBigDistance.text = text
+            txtBigDistance.visibility = View.VISIBLE
         }
     }
 
@@ -2824,14 +2866,14 @@ class MainActivity : AppCompatActivity() {
         when (seekPhase) {
             "asking" -> {
                 txtPacketStatus.visibility = View.VISIBLE
-                txtPacketStatus.text = "等待對方發送聲音封包…"
+                txtPacketStatus.text = "連線中…"
                 txtPacketStatus.setTextColor(0xFF7DD3FC.toInt())
             }
             "on", "waiting_relay" -> {
                 txtPacketStatus.visibility = View.VISIBLE
                 if (expectedSlots > 0) {
                     val pct = (heardSlots * 100.0 / expectedSlots).roundToInt()
-                    txtPacketStatus.text = "封包：收到 $heardSlots / $expectedSlots（$pct%）· ${selectedBand.label}"
+                    txtPacketStatus.text = "收 $heardSlots/$expectedSlots"
                     txtPacketStatus.setTextColor(
                         when {
                             pct >= 70 -> 0xFFA7F3D0.toInt()
@@ -2840,57 +2882,26 @@ class MainActivity : AppCompatActivity() {
                         },
                     )
                 } else {
-                    val scanNote = if (preFirstMisses > 0) " · 搜尋中（$preFirstMisses）" else ""
-                    txtPacketStatus.text = "封包：等待首包（${selectedBand.label}）$scanNote"
+                    txtPacketStatus.text = if (preFirstMisses > 0) "搜尋中 $preFirstMisses" else "搜尋封包…"
                     txtPacketStatus.setTextColor(0xFF7DD3FC.toInt())
                 }
             }
             "locked_hold" -> {
                 txtPacketStatus.visibility = View.VISIBLE
-                if (expectedSlots > 0) {
-                    val pct = (heardSlots * 100.0 / expectedSlots).roundToInt()
-                    txtPacketStatus.text = "已停聲 · 收到 $heardSlots / $expectedSlots 包（$pct%）· ${selectedBand.label}"
-                } else {
-                    txtPacketStatus.text = "已鎖定停聲（${selectedBand.label}）"
-                }
+                txtPacketStatus.text = if (expectedSlots > 0) "靜音 · $heardSlots/$expectedSlots" else "已鎖定靜音"
                 txtPacketStatus.setTextColor(0xFFA7F3D0.toInt())
             }
             else -> {
                 val ret = targetPeer?.let { retainedAcousticByPeer[it.id] }
                 if (ret != null && (ret.expectedPackets > 0 || ret.heardPackets > 0)) {
                     txtPacketStatus.visibility = View.VISIBLE
-                    val pct = if (ret.expectedPackets > 0) (ret.heardPackets * 100.0 / ret.expectedPackets).roundToInt() else 0
-                    val ageStr = GeoRelate.describeElapsedShort(nowMs - ret.stoppedAtMs)
-                    txtPacketStatus.text = "上次封包：收到 ${ret.heardPackets} / ${ret.expectedPackets}（$pct%）· ${ret.bandLabel} · $ageStr"
-                    txtPacketStatus.setTextColor(0xFF9AB3A4.toInt())
+                    txtPacketStatus.text = "上次 ${ret.heardPackets}/${ret.expectedPackets}"
+                    txtPacketStatus.setTextColor(0xFF8B9F93.toInt())
                 } else {
                     txtPacketStatus.visibility = View.GONE
                 }
             }
         }
-    }
-
-    private fun renderHeaderReadout(est: DualMicDirectionSolver.Estimate, targetRel: GeoRelate.Relation? = null) {
-        if (sessionRole == SoundLockController.Role.BEACON) {
-            txtBigDistance.text = when {
-                targetRel != null -> GeoRelate.describeDistance(targetRel)
-                est.locked -> "已鎖定方向"
-                else -> "無聲測向中"
-            }
-            return
-        }
-        val distStr = when {
-            est.aroundMeters != null && est.blocked -> String.format(Locale.US, "繞行約 %.0f 公尺", est.aroundMeters)
-            est.meters != null -> String.format(Locale.US, "約 %.1f 公尺", est.meters)
-            sessionRole == SoundLockController.Role.HELP -> "雙麥測向"
-            else -> "測距中…"
-        }
-        val trendStr = when (est.trend) {
-            DualMicDirectionSolver.Trend.CLOSER -> "  ▼ 變近"
-            DualMicDirectionSolver.Trend.FARTHER -> "  ▲ 變遠"
-            else -> ""
-        }
-        txtBigDistance.text = distStr + trendStr
     }
 
     private fun relativeWord(relDeg: Double): String {
@@ -3014,11 +3025,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showToast(text: String) {
+        mainHandler.removeCallbacks(hideToastRunnable)
         val vis = if (text.isBlank()) View.GONE else View.VISIBLE
         txtToast.text = text
         txtToast.visibility = vis
         txtDevToast.text = text
         txtDevToast.visibility = vis
+        if (vis == View.VISIBLE) {
+            txtBigDirection.visibility = View.GONE
+            mainHandler.postDelayed(hideToastRunnable, 3_500L)
+        }
     }
 
     private fun round1(v: Double): Double = if (v.isFinite()) (v * 10.0).roundToInt() / 10.0 else 0.0

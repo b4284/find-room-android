@@ -11,47 +11,60 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="12dp">
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp">
 
-        <!-- Header Bar -->
+        <!-- Slim Header Bar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:baselineAligned="false"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
 
             <View
-                android:layout_width="9dp"
-                android:layout_height="9dp"
-                android:layout_marginEnd="8dp"
+                android:layout_width="8dp"
+                android:layout_height="8dp"
+                android:layout_marginEnd="7dp"
                 android:background="@drawable/bg_brand_dot" />
 
             <TextView
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
                 android:letterSpacing="0.02"
                 android:text="FindRoom"
                 android:textColor="@color/fr_text_primary"
-                android:textSize="19sp"
+                android:textSize="17.5sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txtRoomState"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/fr_text_secondary"
+                android:textSize="11.5sp"
+                android:visibility="invisible" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDevTools"
                 style="@style/Widget.FindRoom.Button.Chip"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:text="開發測試" />
+                android:layout_height="30dp"
+                android:paddingHorizontal="10dp"
+                android:text="開發" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnLeave"
                 style="@style/Widget.FindRoom.Button.ChipDanger"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="30dp"
                 android:layout_marginStart="6dp"
+                android:paddingHorizontal="10dp"
                 android:text="離開"
                 android:visibility="gone" />
         </LinearLayout>
@@ -61,16 +74,18 @@
             android:id="@+id/txtAiDisclosure"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="v1.8.1-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
+            android:layout_marginTop="2dp"
+            android:paddingHorizontal="12dp"
+            android:text="v1.9.0-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
             android:textColor="@color/fr_text_muted"
-            android:textSize="11sp" />
+            android:textSize="10.5sp" />
 
         <!-- Join Room Card -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/panelJoin"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginHorizontal="12dp"
             android:layout_marginTop="16dp"
             app:cardBackgroundColor="@color/fr_surface"
             app:cardCornerRadius="18dp"
@@ -156,7 +171,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Active Room Panel: Focused on Giant Compass Radar -->
+        <!-- Active Room Panel: Maximum Edge-to-Edge Compass Radar -->
         <LinearLayout
             android:id="@+id/panelRoom"
             android:layout_width="match_parent"
@@ -166,30 +181,16 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Slim Room & Location Status Pill -->
-            <TextView
-                android:id="@+id/txtRoomState"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_status_pill"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="4dp"
-                android:text="連線中…"
-                android:textColor="@color/fr_on_primary_container"
-                android:textSize="11.5sp" />
-
-            <!-- Clickable Target Peer Picker Card -->
+            <!-- Compact Single-Line Target Peer Picker Bar -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/cardPeerPicker"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginHorizontal="10dp"
                 android:clickable="true"
                 android:focusable="true"
                 app:cardBackgroundColor="@color/fr_surface"
-                app:cardCornerRadius="15dp"
+                app:cardCornerRadius="13dp"
                 app:cardElevation="0dp"
                 app:rippleColor="@color/fr_ripple"
                 app:strokeColor="@color/fr_outline"
@@ -201,111 +202,131 @@
                     android:baselineAligned="false"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingHorizontal="12dp"
-                    android:paddingVertical="9dp">
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="6dp">
 
                     <TextView
                         android:id="@+id/txtPeerAvatar"
-                        android:layout_width="34dp"
-                        android:layout_height="34dp"
-                        android:layout_marginEnd="10dp"
+                        android:layout_width="28dp"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="8dp"
                         android:background="@drawable/bg_avatar_circle"
                         android:gravity="center"
                         android:text="?"
                         android:textColor="@color/fr_primary_bright"
-                        android:textSize="14sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
-                    <LinearLayout
+                    <TextView
+                        android:id="@+id/txtPeerInfo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="等待對方加入…"
+                        android:textColor="@color/fr_text_primary"
+                        android:textSize="14.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txtPeerSub"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
                         android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/txtPeerInfo"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="等待對方加入房間…"
-                            android:textColor="@color/fr_text_primary"
-                            android:textSize="14.5sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/txtPeerSub"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="1dp"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="請讓對方開著網頁在同一個房間"
-                            android:textColor="@color/fr_text_secondary"
-                            android:textSize="11.5sp" />
-                    </LinearLayout>
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text=""
+                        android:textColor="@color/fr_text_secondary"
+                        android:textSize="11.5sp" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnNextPeer"
                         style="@style/Widget.FindRoom.Button.Chip"
                         android:layout_width="wrap_content"
-                        android:layout_height="32dp"
-                        android:layout_marginStart="8dp"
+                        android:layout_height="28dp"
+                        android:layout_marginStart="6dp"
+                        android:paddingHorizontal="10dp"
                         android:text="選擇 ▾"
                         android:textColor="@color/fr_text_primary"
                         android:visibility="gone" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Big Distance + Crisp Direction Readout -->
-            <LinearLayout
+            <!-- Edge-to-Edge Maximized Radar with Zero-Height-Stealing Corner HUD -->
+            <FrameLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:gravity="center_horizontal"
-                android:orientation="vertical">
+                android:layout_height="0dp"
+                android:layout_marginVertical="2dp"
+                android:layout_weight="1">
 
-                <TextView
-                    android:id="@+id/txtBigDistance"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFeatureSettings="tnum"
-                    android:text="—"
-                    android:textColor="@color/fr_text_primary"
-                    android:textSize="30sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/txtBigDirection"
+                <com.findroom.probe.ui.RadarView
+                    android:id="@+id/radarView"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:gravity="center"
-                    android:text="等待定位或按下方「用聲音找」"
-                    android:textColor="#7DD3FC"
-                    android:textSize="14.5sp" />
+                    android:layout_height="match_parent" />
 
+                <!-- Top-Left Corner HUD: Live Packet Sent/Received Count -->
                 <TextView
                     android:id="@+id/txtPacketStatus"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
+                    android:layout_gravity="top|start"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginTop="6dp"
                     android:background="@drawable/bg_status_pill"
                     android:fontFeatureSettings="tnum"
-                    android:paddingHorizontal="12dp"
+                    android:paddingHorizontal="10dp"
                     android:paddingVertical="3dp"
                     android:textColor="@color/fr_on_primary_container"
+                    android:textSize="11.5sp"
+                    android:visibility="gone" />
+
+                <!-- Top-Right Corner HUD: Selected Target Distance -->
+                <TextView
+                    android:id="@+id/txtBigDistance"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|end"
+                    android:layout_marginTop="4dp"
+                    android:layout_marginEnd="12dp"
+                    android:fontFeatureSettings="tnum"
+                    android:textColor="@color/fr_text_primary"
+                    android:textSize="18sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <!-- Bottom Floating Actionable Hint (ONLY when user action is needed) -->
+                <TextView
+                    android:id="@+id/txtBigDirection"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginHorizontal="14dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_status_pill"
+                    android:gravity="center"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="5dp"
+                    android:textColor="#7DD3FC"
+                    android:textSize="12.5sp"
+                    android:visibility="gone" />
+
+                <!-- Floating Auto-Dismiss Toast (never shrinks radar) -->
+                <TextView
+                    android:id="@+id/txtToast"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="bottom|center_horizontal"
+                    android:layout_marginHorizontal="14dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_toast_banner"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:textColor="@color/fr_amber_bright"
                     android:textSize="12sp"
                     android:visibility="gone" />
-            </LinearLayout>
-
-            <!-- Maximized Live 360° Unified GPS + Acoustic Radar -->
-            <com.findroom.probe.ui.RadarView
-                android:id="@+id/radarView"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_marginVertical="4dp"
-                android:layout_weight="1" />
+            </FrameLayout>
 
             <!-- Perfectly Aligned 3-Button Action Bar -->
             <LinearLayout
@@ -314,13 +335,14 @@
                 android:layout_marginTop="4dp"
                 android:baselineAligned="false"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp">
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSoundFind"
                     style="@style/Widget.FindRoom.Button.Primary"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="50dp"
                     android:layout_marginEnd="8dp"
                     android:layout_weight="1.75"
                     android:text="用聲音找"
@@ -330,7 +352,7 @@
                     android:id="@+id/btnResetSolver"
                     style="@style/Widget.FindRoom.Button.Tonal"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="50dp"
                     android:layout_marginEnd="8dp"
                     android:layout_weight="1.0"
                     android:text="重置"
@@ -340,24 +362,12 @@
                     android:id="@+id/btnBeacon"
                     style="@style/Widget.FindRoom.Button.Tonal"
                     android:layout_width="0dp"
-                    android:layout_height="52dp"
+                    android:layout_height="50dp"
                     android:layout_weight="1.05"
                     android:text="閃光叫"
                     android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/txtToast"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/bg_toast_banner"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="8dp"
-            android:textColor="@color/fr_amber_bright"
-            android:textSize="12.5sp"
-            android:visibility="gone" />
     </LinearLayout>
 
     <!-- Dedicated Developer / Testing Overlay Screen (does not pause audio/GPS) -->

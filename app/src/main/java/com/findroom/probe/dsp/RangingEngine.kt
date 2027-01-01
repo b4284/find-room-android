@@ -169,7 +169,156 @@ object RangingEngine {
         val directTdoa: DirectTdoa?,
     )
 
+    /** Per-chirp direct-path stereo TDOA result for streaming low-latency updates (TALK #42 A). */
+    data class SingleChirpTdoa(
+        val chirpIndex: Int,
+        val arrivalSample: Double,
+        val lagSamples: Double,
+        val pathDiffCm: Double,
+        val sharpness: Double,
+        val snrDb: Int,
+        val clear: Boolean,
+        val clipped: Boolean,
+    )
+
     private data class ComplexCir(val re: FloatArray, val im: FloatArray, val env: FloatArray)
+
+    /**
+     * Streaming single-chirp CIR-gated direct-path stereo TDOA at native sample rate (96 kHz).
+     * Searches `[searchFromSample, searchToSample]` for one 50 ms chirp (`rising`), locates its
+     * earliest direct arrival, applies the exact symmetric `[-0.60 ms .. +0.65 ms]` gate on both
+     * channels, and returns its path difference + single-chirp sharpness (`#42` A).
+     */
+    fun measureSingleChirpStereoTdoa(
+        ch0Top: FloatArray,
+        ch1Bottom: FloatArray,
+        sampleRate: Int,
+        chirpIndex: Int,
+        rising: Boolean,
+        band: Band,
+        searchFromSample: Int,
+        searchToSample: Int,
+        maxBaselineCm: Double = 30.0,
+    ): SingleChirpTdoa? {
+        val len = min(ch0Top.size, ch1Bottom.size)
+        val ms = sampleRate / 1000.0
+        val chirpLen = (SWEEP_S * sampleRate).roundToInt()
+        if (len <= chirpLen + (10.0 * ms).roundToInt()) return null
+
+        val sFrom = searchFromSample.coerceIn(0, max(0, len - chirpLen - 1))
+        val sTo = searchToSample.coerceIn(sFrom, max(sFrom, len - chirpLen - 1))
+        if (sTo - sFrom < (4.0 * ms).roundToInt()) return null
+
+        val seg0 = if (ch0Top.size == len) ch0Top else ch0Top.copyOf(len)
+        val seg1 = if (ch1Bottom.size == len) ch1Bottom else ch1Bottom.copyOf(len)
+        val cir0 = complexMatchedFilterOne(seg0, sampleRate, rising, phatBeta = PHAT_BETA, band = band)
+        val cir1 = complexMatchedFilterOne(seg1, sampleRate, rising, phatBeta = PHAT_BETA, band = band)
+
+        val validEnd = max(sTo + 1, len - chirpLen)
+        val combEnv = FloatArray(validEnd) { i -> hypot(cir0.env[i].toDouble(), cir1.env[i].toDouble()).toFloat() }
+        var top = sFrom
+        for (i in sFrom..sTo) {
+            if (combEnv[i] > combEnv[top]) top = i
+        }
+        val noise = background(combEnv, 0, validEnd)
+        val snrDb = (20.0 * log10(combEnv[top] / noise)).roundToInt()
+        if (combEnv[top] < MIN_RATIO * noise) return null
+
+        val back = (25.0 * ms).roundToInt()
+        val need = max(DIRECT_RATIO * noise, DIRECT_SHARE * combEnv[top])
+        var start = top
+        for (i in max(sFrom + 1, top - back) until top) {
+            if (combEnv[i] >= need && combEnv[i] >= combEnv[i - 1] && combEnv[i] > combEnv[i + 1]) {
+                start = i
+                break
+            }
+        }
+        val arrivalSample = refinePeak(combEnv, start)
+
+        val clearEnd = min(validEnd - 1, start + ceil(CLEAR_MS * ms).toInt())
+        var arrivalMax = 0f
+        for (i in start..clearEnd) if (combEnv[i] > arrivalMax) arrivalMax = combEnv[i]
+        val clear = arrivalMax >= CLEAR_SHARE * combEnv[top]
+
+        // Refine peakIdx on strongest channel within ±0.6 ms of earliest direct arrival
+        val pFrom = max(0, start - (0.6 * ms).roundToInt())
+        val pTo = min(len - 1, start + (0.6 * ms).roundToInt())
+        var peakIdx = start
+        var peakVal = -1.0
+        for (i in pFrom..pTo) {
+            val e = max(cir0.env[i], cir1.env[i]).toDouble()
+            if (e > peakVal) {
+                peakVal = e
+                peakIdx = i
+            }
+        }
+        if (peakVal <= 1e-9) return null
+
+        val gPre = (0.60 * ms).roundToInt()
+        val gPost = (0.65 * ms).roundToInt()
+        val gStart = max(0, peakIdx - gPre)
+        val gEnd = min(len - 1, peakIdx + gPost)
+        if (gEnd - gStart < (0.4 * ms).roundToInt()) return null
+
+        var e0 = 0.0
+        var e1 = 0.0
+        for (i in gStart..gEnd) {
+            e0 += cir0.re[i] * cir0.re[i] + cir0.im[i] * cir0.im[i]
+            e1 += cir1.re[i] * cir1.re[i] + cir1.im[i] * cir1.im[i]
+        }
+        val norm = sqrt(e0 * e1).coerceAtLeast(1e-18)
+
+        val maxLag = ceil((maxBaselineCm / 100.0) / SPEED * sampleRate).toInt()
+        val lagCount = 2 * maxLag + 1
+        val corr = DoubleArray(lagCount)
+        var bestIdx = maxLag
+        var bestVal = Double.NEGATIVE_INFINITY
+        for (li in 0 until lagCount) {
+            val lag = li - maxLag
+            val iFrom = max(gStart, gStart - lag)
+            val iTo = min(gEnd, gEnd - lag)
+            var reAcc = 0.0
+            var imAcc = 0.0
+            for (i in iFrom..iTo) {
+                val j = i + lag
+                reAcc += cir0.re[i] * cir1.re[j] + cir0.im[i] * cir1.im[j]
+                imAcc += cir0.re[i] * cir1.im[j] - cir0.im[i] * cir1.re[j]
+            }
+            val v = hypot(reAcc, imAcc) / norm
+            corr[li] = v
+            if (v > bestVal) {
+                bestVal = v
+                bestIdx = li
+            }
+        }
+
+        val clipped = (bestIdx == 0 || bestIdx == lagCount - 1)
+        val refinedLag = refineLag(corr, bestIdx) - maxLag
+        val bwKhz = (band.highHz - band.lowHz) / 1000.0
+        val mainlobeHalfMs = max(0.22, 1.4 / bwKhz)
+        val mainlobeHalf = max(6, (mainlobeHalfMs * ms).roundToInt())
+        var bgSq = 0.0
+        var bgN = 0
+        for (li in 0 until lagCount) {
+            if (abs(li - bestIdx) <= mainlobeHalf) continue
+            bgSq += corr[li] * corr[li]
+            bgN++
+        }
+        val bgRms = if (bgN > 0) sqrt(bgSq / bgN) else 1e-9
+        val sharpness = if (bgRms > 1e-12) bestVal / bgRms else 0.0
+        val pathDiffCm = (refinedLag / sampleRate) * SPEED * 100.0
+
+        return SingleChirpTdoa(
+            chirpIndex = chirpIndex,
+            arrivalSample = arrivalSample,
+            lagSamples = refinedLag,
+            pathDiffCm = pathDiffCm,
+            sharpness = sharpness,
+            snrDb = snrDb,
+            clear = clear,
+            clipped = clipped,
+        )
+    }
 
     /**
      * Analyzes a listen-only (one-way beacon) stereo recording slice with NO own speaker burst.

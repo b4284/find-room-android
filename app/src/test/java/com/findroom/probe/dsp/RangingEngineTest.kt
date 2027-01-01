@@ -399,4 +399,62 @@ class RangingEngineTest {
             assertNotNull("Expected legacy A/B comparison pathDiffOldCm", tdoa.pathDiffOldCm)
         }
     }
+
+    @Test
+    fun `measureSingleChirpStereoTdoa measures each individual ultra chirp accurately and ignores pure noise`() {
+        val code = SecureRoom.deriveCode("AQIDBAUGBwgJCgsMDQ4PEA", "find-room sound|perchirp|0", RangingEngine.CODE_BYTES)
+        val (sig0, _) = RangingEngine.makeSignals(code)
+        val train = RangingEngine.makeTrain(rate, sig0, RangingEngine.Band.ULTRA)
+
+        val totalLen = (0.75 * rate).toInt()
+        val ch0 = FloatArray(totalLen)
+        val ch1 = FloatArray(totalLen)
+        val start = 0.14 * rate
+        val trueDiffCm = 11.5
+        val trueLagSmp = (trueDiffCm / 100.0 / RangingEngine.SPEED) * rate
+        addShifted(ch0, train, start, 0.09f)
+        addShifted(ch1, train, start + trueLagSmp, 0.09f)
+
+        val rng = Random(42)
+        for (i in 0 until totalLen) {
+            ch0[i] += ((rng.nextDouble() - 0.5) * 0.002).toFloat()
+            ch1[i] += ((rng.nextDouble() - 0.5) * 0.002).toFloat()
+        }
+
+        for (k in 0 until RangingEngine.COUNT) {
+            val tone = sig0[k]
+            val expStart = (start + tone.at * rate).toInt()
+            val sliceFrom = expStart - (0.045 * rate).toInt()
+            val sliceTo = expStart + (0.045 * rate).toInt() + (0.075 * rate).toInt()
+            val res = RangingEngine.measureSingleChirpStereoTdoa(
+                ch0Top = ch0.copyOfRange(sliceFrom, sliceTo),
+                ch1Bottom = ch1.copyOfRange(sliceFrom, sliceTo),
+                sampleRate = rate,
+                chirpIndex = k,
+                rising = tone.rising,
+                band = RangingEngine.Band.ULTRA,
+                searchFromSample = (0.010 * rate).toInt(),
+                searchToSample = (0.080 * rate).toInt(),
+            )
+            assertNotNull("Chirp $k should decode cleanly", res)
+            assertEquals("Chirp $k pathDiffCm", trueDiffCm, res!!.pathDiffCm, 2.0)
+            assertTrue("Chirp $k sharpness should exceed 2.2, got ${res.sharpness}", res.sharpness >= 2.2)
+            assertTrue("Chirp $k should not clip", !res.clipped)
+        }
+
+        // Pure noise must return null
+        val n0 = FloatArray((0.18 * rate).toInt()) { ((rng.nextDouble() - 0.5) * 0.01).toFloat() }
+        val n1 = FloatArray((0.18 * rate).toInt()) { ((rng.nextDouble() - 0.5) * 0.01).toFloat() }
+        val noiseRes = RangingEngine.measureSingleChirpStereoTdoa(
+            ch0Top = n0,
+            ch1Bottom = n1,
+            sampleRate = rate,
+            chirpIndex = 0,
+            rising = true,
+            band = RangingEngine.Band.ULTRA,
+            searchFromSample = (0.02 * rate).toInt(),
+            searchToSample = (0.10 * rate).toInt(),
+        )
+        assertTrue("Noise should either return null or low sharpness", noiseRes == null || noiseRes.sharpness < 2.2)
+    }
 }

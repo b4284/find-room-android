@@ -11,8 +11,8 @@ android {
         applicationId = "com.findroom.probe"
         minSdk = 29
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.7.1-rendezvous"
+        versionCode = 9
+        versionName = "1.7.2-rendezvous"
     }
 
     buildTypes {

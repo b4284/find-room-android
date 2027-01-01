@@ -61,7 +61,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="v1.7.1-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
+            android:text="v1.7.2-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
             android:textColor="#7D9487"
             android:textSize="11sp" />
 

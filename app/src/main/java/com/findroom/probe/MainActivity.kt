@@ -63,7 +63,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.7.1-rendezvous"
+        private const val APP_VERSION = "1.7.2-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -130,6 +130,7 @@ class MainActivity : AppCompatActivity() {
     private var peers: List<RoomClient.Peer> = emptyList()
     private var selectedPeerId: String? = null
     private var userSelectedPeer: Boolean = false
+    private var leftSelectedPeerName: String? = null
     private var isActivityResumed = false
     private var roomConnDetail: String = ""
     private var lastRoomStateRefreshMs: Long = 0L
@@ -313,7 +314,9 @@ class MainActivity : AppCompatActivity() {
         cardPeerPicker.setOnClickListener { if (peers.isNotEmpty()) showPeerPickerDialog() }
         txtBigDirection.setOnClickListener {
             val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
-            if (seekPhase == "idle" && eligibleCount >= 2 && !userSelectedPeer) showPeerPickerDialog()
+            if (seekPhase == "idle" && ((eligibleCount >= 2 && !userSelectedPeer) || leftSelectedPeerName != null)) {
+                showPeerPickerDialog()
+            }
         }
         btnTestDist.setOnClickListener {
             testDistIndex = (testDistIndex + 1) % TEST_DIST_OPTIONS.size
@@ -336,7 +339,10 @@ class MainActivity : AppCompatActivity() {
                     showToast("對方也是 App（App 對 App 發聲尚未開放，目前僅支援找網頁端）")
                     return@setOnClickListener
                 }
-                if (p != null) userSelectedPeer = true
+                if (p != null) {
+                    userSelectedPeer = true
+                    leftSelectedPeerName = null
+                }
                 withPermission(Manifest.permission.RECORD_AUDIO) { startSeeking(isAuto = false) }
             }
         }
@@ -468,6 +474,7 @@ class MainActivity : AppCompatActivity() {
         autoBeacon.reset()
         compassTracker.reset()
         userSelectedPeer = false
+        leftSelectedPeerName = null
         lastAdoptedConeMs = 0L
         lastSoundDirShared = false
         gpsTracker.resetOrigin()
@@ -518,11 +525,16 @@ class MainActivity : AppCompatActivity() {
                         peers = newPeers
                         val prevMissing = prevId != null && newPeers.none { it.id == prevId }
                         if (prevId == null || prevMissing) {
+                            val wasUserChosen = userSelectedPeer
                             val chosen = newPeers.firstOrNull { it.online && !it.away && it.soundOk && !it.isApp }
                                 ?: newPeers.firstOrNull { it.online }
                                 ?: newPeers.firstOrNull()
                             selectedPeerId = chosen?.id
                             userSelectedPeer = false
+                            // If a user-chosen peer left (#38), pause auto-trigger until user picks a new target
+                            if (prevMissing && wasUserChosen && prevName != null) {
+                                leftSelectedPeerName = prevName
+                            }
                             if (chosen != null || prevMissing) {
                                 logEvent(
                                     "peer_switch",
@@ -588,6 +600,7 @@ class MainActivity : AppCompatActivity() {
         autoBeacon.reset()
         compassTracker.reset()
         userSelectedPeer = false
+        leftSelectedPeerName = null
         lastAdoptedConeMs = 0L
         lastSoundDirShared = false
         roomConnDetail = ""
@@ -671,6 +684,7 @@ class MainActivity : AppCompatActivity() {
         }
         selectedPeerId = nextPeer.id
         userSelectedPeer = true
+        leftSelectedPeerName = null
         logEvent(
             "peer_switch",
             JSONObject()
@@ -1878,7 +1892,7 @@ class MainActivity : AppCompatActivity() {
         val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
 
         // Auto-start acoustic beacon when selected web peer comes within 50 m (or <= 15 m after capped 50 m accuracy credit)
-        if (seekPhase == "idle" && isActivityResumed && targetPeer != null && gpsRef != null && selfGps != null && peerGps != null) {
+        if (seekPhase == "idle" && isActivityResumed && leftSelectedPeerName == null && targetPeer != null && gpsRef != null && selfGps != null && peerGps != null) {
             val freshSelf = nowMs - selfGps.fixTimeMs <= 60_000L
             val freshPeer = nowMs - peerGps.fixTimeMs <= 60_000L
             if (freshSelf && freshPeer && autoBeacon.shouldAutoTrigger(
@@ -1986,7 +2000,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        radarView.update(displayEst, fwd, letter, gpsGuide)
+        val compassHeading = phoneNorthDeg ?: mag?.magneticAzimuthDeg
+        val compassConfident = (mag?.accuracy ?: 0) >= CompassOffsetTracker.MIN_COMPASS_ACC
+        radarView.update(displayEst, fwd, letter, gpsGuide, compassHeading, compassConfident)
 
         if (seekPhase == "locked_hold" && displayEst != null) {
             renderHeaderReadout(displayEst, gpsRef)
@@ -2019,6 +2035,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (seekPhase == "idle") {
+            val leftName = leftSelectedPeerName
+            if (leftName != null) {
+                txtBigDistance.text = "—"
+                txtBigDirection.text = "$leftName 離開了房間，請點上方「選擇對象」挑選其他對象"
+                txtBigDirection.setTextColor(0xFFFBBF24.toInt())
+                return
+            }
             if (eligibleCount >= 2 && !userSelectedPeer) {
                 if (gpsRef != null) txtBigDistance.text = formatGpsDist(gpsRef.gpsMeters)
                 txtBigDirection.text = "房間裡有 $eligibleCount 位對象，請點上方「選擇對象」挑選要找誰"

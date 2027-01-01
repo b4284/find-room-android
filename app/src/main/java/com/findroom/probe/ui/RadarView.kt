@@ -40,6 +40,8 @@ class RadarView @JvmOverloads constructor(
     private var estimate: DualMicDirectionSolver.Estimate? = null
     private var gpsGuide: GpsGuide? = null
     private var phoneForwardDeg: Double = 0.0
+    private var compassHeadingDeg: Double? = null
+    private var compassConfident: Boolean = true
     private var targetLetter: String = "?"
     private var rangeMeters: Double = 10.0
 
@@ -102,6 +104,20 @@ class RadarView @JvmOverloads constructor(
         color = Color.parseColor("#E2EFE8")
         style = Paint.Style.FILL
     }
+    private val northArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EF4444")
+        style = Paint.Style.FILL
+    }
+    private val northBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(210, 14, 19, 16)
+        style = Paint.Style.FILL
+    }
+    private val northTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#EF4444")
+        textAlign = Paint.Align.CENTER
+        textSize = 36f
+        isFakeBoldText = true
+    }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#7D9487")
         textAlign = Paint.Align.CENTER
@@ -123,10 +139,14 @@ class RadarView @JvmOverloads constructor(
         phoneForwardDeg: Double,
         targetLetter: String = "?",
         gpsGuide: GpsGuide? = null,
+        compassHeadingDeg: Double? = null,
+        compassConfident: Boolean = true,
     ) {
         this.estimate = estimate
         this.gpsGuide = gpsGuide
         this.phoneForwardDeg = phoneForwardDeg
+        this.compassHeadingDeg = compassHeadingDeg
+        this.compassConfident = compassConfident
         this.targetLetter = targetLetter
         val m = estimate?.aroundMeters ?: estimate?.meters ?: gpsGuide?.meters
         if (m != null && m.isFinite()) {
@@ -140,7 +160,7 @@ class RadarView @JvmOverloads constructor(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val radius = min(cx, cy) * 0.94f
+        val radius = min(cx, cy) * 0.91f
         if (radius <= 20f) return
 
         // Base disc & reference circles
@@ -208,7 +228,13 @@ class RadarView @JvmOverloads constructor(
             canvas.drawCircle(cx, cy, distR, distRingPaint)
         }
 
-        // 3) Center "me" chevron pointing straight up (phone top edge)
+        // 3) Red North arrow + upright "N" marker on compass rim (from magnetometer / true North)
+        val heading = compassHeadingDeg ?: gpsGuide?.phoneNorthDeg
+        if (heading != null && heading.isFinite()) {
+            drawNorthMarker(canvas, cx, cy, radius, heading, compassConfident)
+        }
+
+        // 4) Center "me" chevron pointing straight up (phone top edge)
         val s = radius * 0.085f
         path.reset()
         path.moveTo(cx, cy - s * 1.25f)
@@ -217,6 +243,54 @@ class RadarView @JvmOverloads constructor(
         path.lineTo(cx - s * 0.85f, cy + s * 0.95f)
         path.close()
         canvas.drawPath(path, mePaint)
+    }
+
+    private fun drawNorthMarker(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        phoneHeadingDeg: Double,
+        confident: Boolean,
+    ) {
+        // North (0°) relative to phone top edge (12 o'clock)
+        val relNorthDeg = OrientationHistory.norm360(-phoneHeadingDeg)
+        val rad = relNorthDeg * PI / 180.0
+        val sinN = sin(rad).toFloat()
+        val cosN = cos(rad).toFloat()
+        // Perpendicular unit vector (clockwise tangent)
+        val perpX = cosN
+        val perpY = sinN
+
+        val alpha = if (confident) 255 else 135
+        northArrowPaint.alpha = alpha
+        northTextPaint.alpha = alpha
+
+        // Crisp red triangle arrow pointing outward at North on the compass rim
+        val tipR = radius * 1.055f
+        val baseR = radius * 0.92f
+        val halfW = radius * 0.058f
+        val tipX = cx + tipR * sinN
+        val tipY = cy - tipR * cosN
+        val baseCx = cx + baseR * sinN
+        val baseCy = cy - baseR * cosN
+
+        path.reset()
+        path.moveTo(tipX, tipY)
+        path.lineTo(baseCx + halfW * perpX, baseCy + halfW * perpY)
+        path.lineTo(baseCx - halfW * perpX, baseCy - halfW * perpY)
+        path.close()
+        canvas.drawPath(path, northArrowPaint)
+
+        // Upright bold red "N" pill right inside the North arrow
+        val labelR = radius * 0.81f
+        val lx = cx + labelR * sinN
+        val ly = cy - labelR * cosN
+        val badgeR = radius * 0.072f
+        canvas.drawCircle(lx, ly, badgeR, northBadgeBgPaint)
+        northTextPaint.textSize = radius * 0.105f
+        val textOffset = (northTextPaint.descent() + northTextPaint.ascent()) / 2f
+        canvas.drawText("N", lx, ly - textOffset, northTextPaint)
     }
 
     private fun drawPointer(

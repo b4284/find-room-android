@@ -112,25 +112,35 @@ object GeoRelate {
         return 100_000.0
     }
 
-    /** Compute radar scale across all visible items (with focus extent + close-range hysteresis). */
+    /**
+     * Compute radar outer range in meters:
+     * - Scales primarily by actual peer distance (`1.25 * distM`), only expanding for tight blur circles
+     *   (`<= 40 m`) so coarse indoor fixes (`±100 m`) or stale walking drift NEVER blow the dial out to
+     *   500 m / 1 km when two people are actually close.
+     * - When no peer is focused yet, scales to the nearest peer (distant peers stay clamped on the outer rim).
+     */
     fun chooseRadarRange(
         allRelations: List<Relation>,
         focusRel: Relation?,
         lastRange: Double,
         acousticClose: Boolean,
     ): Double {
-        fun extent(r: Relation): Double =
-            max(1.1 * r.distM, if (r.mode == Mode.NEAR) r.distM + r.radiusM else 0.0)
+        fun extent(r: Relation): Double {
+            val base = 1.25 * r.distM
+            val modestBlur = if (r.mode == Mode.NEAR && r.radiusM <= 40.0) r.distM + r.radiusM else 0.0
+            return max(base, modestBlur)
+        }
 
         val wanted = when {
             focusRel != null -> extent(focusRel)
-            allRelations.isNotEmpty() -> allRelations.maxOf { extent(it) }
+            allRelations.isNotEmpty() -> allRelations.minOf { extent(it) }
             else -> 0.0
         }
-        if (acousticClose && lastRange <= 20.0 && wanted <= lastRange && wanted > lastRange * 0.4) {
+        val minRange = if (acousticClose) 5.0 else 20.0
+        if (lastRange <= 50.0 && lastRange >= minRange && wanted <= lastRange && wanted > lastRange * 0.35) {
             return lastRange
         }
-        return niceRange(wanted, if (acousticClose) 5.0 else 20.0)
+        return niceRange(wanted, minRange)
     }
 
     fun formatMeters(m: Double): String {

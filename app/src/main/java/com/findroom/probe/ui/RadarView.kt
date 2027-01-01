@@ -508,7 +508,9 @@ class RadarView @JvmOverloads constructor(
                 }
                 if (rel == null || rel.mode == GeoRelate.Mode.RING) continue
                 val angleDeg = OrientationHistory.norm360(rel.bearingDeg - (heading ?: 0.0))
-                val clampedR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.92).toFloat()
+                val rawR = (min(rel.distM / rangeMeters, 1.0) * radius * 0.90).toFloat()
+                // Keep nearby dots clear of the center "me" chevron so direction & tap target stay legible
+                val clampedR = if (rel.distM > 0.3) rawR.coerceIn(radius * 0.22f, radius * 0.90f) else rawR
                 val rad = angleDeg * PI / 180.0
                 val tx = cx + clampedR * sin(rad).toFloat()
                 val ty = cy - clampedR * cos(rad).toFloat()

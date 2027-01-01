@@ -37,8 +37,9 @@ class GeoRelateTest {
     }
 
     @Test
-    fun radarRangeExpandsForNearBlurAndAppliesCloseHysteresis() {
-        val nearBig = GeoRelate.Relation(
+    fun radarRangeExpandsForTightNearBlurButNeverBlowsOutForHugeIndoorAccOrStaleDrift() {
+        // Tight 35 m blur (<= 40 m): dist + radius = 43 -> niceRange = 50 m
+        val nearTight = GeoRelate.Relation(
             distM = 8.0,
             radiusM = 35.0,
             fresh = true,
@@ -46,10 +47,21 @@ class GeoRelateTest {
             mode = GeoRelate.Mode.NEAR,
             spreadDeg = 180.0,
         )
-        // Extent is dist + radius = 43 -> niceRange = 50 m
-        assertEquals(50.0, GeoRelate.chooseRadarRange(listOf(nearBig), nearBig, 20.0, acousticClose = false), 0.01)
+        assertEquals(50.0, GeoRelate.chooseRadarRange(listOf(nearTight), nearTight, 20.0, acousticClose = false), 0.01)
 
-        // Close acoustic hysteresis: stays at 10 m when wanted is 7 m (> 40% of 10 m)
+        // Huge indoor network acc + stale drift (radius = 550 m) while peer is only 12 m away:
+        // MUST stay zoomed in at 20 m, NOT blow out to 1 km!
+        val nearHugeNoise = GeoRelate.Relation(
+            distM = 12.0,
+            radiusM = 550.0,
+            fresh = false,
+            bearingDeg = 45.0,
+            mode = GeoRelate.Mode.NEAR,
+            spreadDeg = 180.0,
+        )
+        assertEquals(20.0, GeoRelate.chooseRadarRange(listOf(nearHugeNoise), nearHugeNoise, 1000.0, acousticClose = false), 0.01)
+
+        // Close acoustic hysteresis: stays at 10 m when wanted is 7.5 m (> 35% of 10 m)
         val closeRel = GeoRelate.Relation(
             distM = 6.0,
             radiusM = 2.0,

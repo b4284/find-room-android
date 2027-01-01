@@ -27,6 +27,8 @@ class AutoBeaconController {
         const val REARM_DIST_M = 65.0
         /** Minimum separation beyond combined GPS accuracy before re-arming (blocks indoor drift re-triggers). */
         const val REARM_MIN_CLEARANCE_M = 25.0
+        /** Do not auto-rearm when either side has poor GPS accuracy (> 50 m, matching Web `POOR_ACC`). */
+        const val REARM_MAX_FIX_ACC_M = GeoRelate.POOR_ACC_M
         const val BUSY_RETRY_MS = 30_000L
         const val MAX_CONSECUTIVE_TIMEOUTS = 2
     }
@@ -167,8 +169,12 @@ class AutoBeaconController {
         peerBeaconActive: Boolean = false,
         selfBusyWithFlash: Boolean = false,
     ): Boolean {
-        val accSum = (selfAccM ?: 0.0).coerceAtLeast(0.0) + (peerAccM ?: 0.0).coerceAtLeast(0.0)
-        if (gpsMeters != null &&
+        val sAcc = (selfAccM ?: Double.POSITIVE_INFINITY).coerceAtLeast(0.0)
+        val pAcc = (peerAccM ?: Double.POSITIVE_INFINITY).coerceAtLeast(0.0)
+        val accSum = (if (sAcc.isFinite()) sAcc else 0.0) + (if (pAcc.isFinite()) pAcc else 0.0)
+        val goodAccForRearm = sAcc <= REARM_MAX_FIX_ACC_M && pAcc <= REARM_MAX_FIX_ACC_M
+        if (goodAccForRearm &&
+            gpsMeters != null &&
             gpsMeters.isFinite() &&
             gpsMeters > REARM_DIST_M &&
             (gpsMeters - accSum) >= REARM_MIN_CLEARANCE_M &&

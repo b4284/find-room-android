@@ -76,7 +76,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.9.0-rendezvous"
+        private const val APP_VERSION = "1.9.1-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"

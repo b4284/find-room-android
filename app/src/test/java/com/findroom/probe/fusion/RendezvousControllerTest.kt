@@ -121,8 +121,12 @@ class RendezvousControllerTest {
         assertFalse(
             ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 88.0, 100.0, 45.0, 2_500L),
         )
+        // Even a huge 300 m Wi-Fi/IP jump with poor peer accuracy (> 50 m) MUST NOT re-arm!
         assertFalse(
-            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 22.0, 100.0, 13.8, 2_800L),
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 300.0, 10.0, 60.0, 2_600L),
+        )
+        assertFalse(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 22.0, 10.0, 13.8, 2_800L),
         )
 
         // Multi-peer room (2 eligible web peers) before user selects -> does NOT auto-trigger

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="fr_bg">#0A0F0C</color>
+    <color name="fr_surface">#121B16</color>
+    <color name="fr_surface_elevated">#18241E</color>
+    <color name="fr_input_bg">#0C130F</color>
+    <color name="fr_outline">#24362C</color>
+    <color name="fr_outline_strong">#324A3C</color>
+
+    <color name="fr_primary">#10B981</color>
+    <color name="fr_primary_bright">#34D399</color>
+    <color name="fr_on_primary">#042115</color>
+    <color name="fr_primary_container">#123426</color>
+    <color name="fr_on_primary_container">#A7F3D0</color>
+
+    <color name="fr_danger">#DC2626</color>
+    <color name="fr_danger_soft">#2A1617</color>
+    <color name="fr_danger_stroke">#5C282B</color>
+    <color name="fr_danger_text">#FCA5A5</color>
+
+    <color name="fr_amber">#D97706</color>
+    <color name="fr_amber_bright">#FBBF24</color>
+    <color name="fr_amber_bg">#221B0D</color>
+    <color name="fr_amber_stroke">#4F3B15</color>
+
+    <color name="fr_text_primary">#ECF5F0</color>
+    <color name="fr_text_secondary">#9AB3A4</color>
+    <color name="fr_text_muted">#6E8578</color>
+    <color name="fr_ripple">#2634D399</color>
+</resources>

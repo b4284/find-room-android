@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FindRoom" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/fr_primary</item>
+        <item name="colorOnPrimary">@color/fr_on_primary</item>
+        <item name="colorPrimaryContainer">@color/fr_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/fr_on_primary_container</item>
+        <item name="colorSecondary">@color/fr_surface_elevated</item>
+        <item name="colorOnSecondary">@color/fr_text_primary</item>
+        <item name="colorSurface">@color/fr_surface</item>
+        <item name="colorOnSurface">@color/fr_text_primary</item>
+        <item name="colorSurfaceVariant">@color/fr_surface_elevated</item>
+        <item name="colorOnSurfaceVariant">@color/fr_text_secondary</item>
+        <item name="colorOutline">@color/fr_outline</item>
+        <item name="android:colorBackground">@color/fr_bg</item>
+        <item name="android:windowBackground">@color/fr_bg</item>
+        <item name="android:statusBarColor">@color/fr_bg</item>
+        <item name="android:navigationBarColor">@color/fr_bg</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.FindRoom.BottomSheetDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.FindRoom.BottomSheetDialog" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.FindRoom.BottomSheet</item>
+    </style>
+
+    <style name="Widget.FindRoom.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/fr_surface</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.FindRoom.BottomSheet</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.FindRoom.BottomSheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">24dp</item>
+        <item name="cornerSizeTopRight">24dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <style name="Widget.FindRoom.Button.Primary" parent="Widget.Material3.Button">
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:paddingLeft">12dp</item>
+        <item name="android:paddingRight">12dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/fr_on_primary</item>
+        <item name="backgroundTint">@color/fr_primary</item>
+        <item name="cornerRadius">14dp</item>
+        <item name="rippleColor">@color/fr_ripple</item>
+    </style>
+
+    <style name="Widget.FindRoom.Button.Tonal" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:paddingLeft">10dp</item>
+        <item name="android:paddingRight">10dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textColor">@color/fr_text_primary</item>
+        <item name="backgroundTint">@color/fr_surface_elevated</item>
+        <item name="strokeColor">@color/fr_outline_strong</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cornerRadius">14dp</item>
+        <item name="rippleColor">@color/fr_ripple</item>
+    </style>
+
+    <style name="Widget.FindRoom.Button.Chip" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:minHeight">0dp</item>
+        <item name="android:paddingTop">0dp</item>
+        <item name="android:paddingBottom">0dp</item>
+        <item name="android:paddingLeft">12dp</item>
+        <item name="android:paddingRight">12dp</item>
+        <item name="android:gravity">center</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/fr_text_secondary</item>
+        <item name="backgroundTint">@color/fr_surface</item>
+        <item name="strokeColor">@color/fr_outline</item>
+        <item name="strokeWidth">1dp</item>
+        <item name="cornerRadius">17dp</item>
+        <item name="rippleColor">@color/fr_ripple</item>
+    </style>
+
+    <style name="Widget.FindRoom.Button.ChipDanger" parent="Widget.FindRoom.Button.Chip">
+        <item name="android:textColor">@color/fr_danger_text</item>
+        <item name="backgroundTint">@color/fr_danger_soft</item>
+        <item name="strokeColor">@color/fr_danger_stroke</item>
+    </style>
+</resources>

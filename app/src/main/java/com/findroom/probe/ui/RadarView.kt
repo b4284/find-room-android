@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.util.AttributeSet
 import android.view.View
 import com.findroom.probe.fusion.DualMicDirectionSolver
@@ -19,10 +21,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * High-FPS unified radar view displaying:
+ * High-FPS unified radar instrument displaying:
  *  - Far/mid range (when acoustic is not locked): GPS true-North direction wedge, arrow & target dot
  *    (or dashed distance ring when inside the GPS accuracy circle / compass unstable)
  *  - Close range: 360° dual-mic probability heatmap ring + locked emerald acoustic arrow (100 Hz gyro)
+ *  - Rotating 360° compass bezel ticks, cardinal E/S/W labels, and outward red North triangle + "N"
  */
 class RadarView @JvmOverloads constructor(
     context: Context,
@@ -45,14 +48,50 @@ class RadarView @JvmOverloads constructor(
     private var targetLetter: String = "?"
     private var rangeMeters: Double = 10.0
 
+    private var lastShaderCx: Float = -1f
+    private var lastShaderCy: Float = -1f
+    private var lastShaderRadius: Float = -1f
+
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#141B17")
+        color = Color.parseColor("#111A15")
         style = Paint.Style.FILL
     }
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#2A3931")
+    private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2F473A")
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 3.2f
+    }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#213229")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+    }
+    private val subtleRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#192720")
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+    }
+    private val minorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#283C31")
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val majorTickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#476554")
+        style = Paint.Style.STROKE
+        strokeWidth = 2.8f
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val lubberPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#A7F3D0")
+        style = Paint.Style.FILL
+    }
+    private val cardinalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#6E8B7B")
+        textAlign = Paint.Align.CENTER
+        textSize = 26f
+        isFakeBoldText = true
     }
     private val heatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -65,13 +104,13 @@ class RadarView @JvmOverloads constructor(
         pathEffect = DashPathEffect(floatArrayOf(16f, 12f), 0f)
     }
     private val wedgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(65, 52, 211, 153)
+        color = Color.argb(66, 52, 211, 153)
         style = Paint.Style.FILL
     }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#34D399")
         style = Paint.Style.STROKE
-        strokeWidth = 7f
+        strokeWidth = 7.5f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -86,7 +125,7 @@ class RadarView @JvmOverloads constructor(
     private val gpsArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#F59E0B")
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f
+        strokeWidth = 7f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
@@ -94,14 +133,27 @@ class RadarView @JvmOverloads constructor(
         color = Color.parseColor("#D97706")
         style = Paint.Style.FILL
     }
+    private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(175, 10, 15, 12)
+        style = Paint.Style.FILL
+    }
+    private val dotBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#ECF5F0")
+        style = Paint.Style.STROKE
+        strokeWidth = 3.2f
+    }
     private val gpsRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#F59E0B")
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
+        strokeWidth = 3.8f
         pathEffect = DashPathEffect(floatArrayOf(14f, 12f), 0f)
     }
+    private val meGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(42, 52, 211, 153)
+        style = Paint.Style.FILL
+    }
     private val mePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#E2EFE8")
+        color = Color.parseColor("#ECF5F0")
         style = Paint.Style.FILL
     }
     private val northArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -109,8 +161,13 @@ class RadarView @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
     private val northBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(210, 14, 19, 16)
+        color = Color.argb(225, 12, 18, 15)
         style = Paint.Style.FILL
+    }
+    private val northBadgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(165, 239, 68, 68)
+        style = Paint.Style.STROKE
+        strokeWidth = 2.2f
     }
     private val northTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#EF4444")
@@ -119,9 +176,9 @@ class RadarView @JvmOverloads constructor(
         isFakeBoldText = true
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#7D9487")
+        color = Color.parseColor("#6D8678")
         textAlign = Paint.Align.CENTER
-        textSize = 28f
+        textSize = 26f
     }
     private val letterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -156,25 +213,65 @@ class RadarView @JvmOverloads constructor(
         invalidate()
     }
 
+    private fun ensureDialShader(cx: Float, cy: Float, radius: Float) {
+        if (cx == lastShaderCx && cy == lastShaderCy && radius == lastShaderRadius) return
+        lastShaderCx = cx
+        lastShaderCy = cy
+        lastShaderRadius = radius
+        bgPaint.shader = RadialGradient(
+            cx,
+            cy,
+            radius,
+            intArrayOf(
+                Color.parseColor("#182920"),
+                Color.parseColor("#101A15"),
+                Color.parseColor("#0B110E"),
+            ),
+            floatArrayOf(0f, 0.62f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val radius = min(cx, cy) * 0.91f
+        val radius = min(cx, cy) * 0.90f
         if (radius <= 20f) return
 
-        // Base disc & reference circles
-        canvas.drawCircle(cx, cy, radius, bgPaint)
-        canvas.drawCircle(cx, cy, radius, ringPaint)
-        canvas.drawCircle(cx, cy, radius * 0.5f, ringPaint)
-        // Crosshairs
-        canvas.drawLine(cx - radius, cy, cx + radius, cy, ringPaint)
-        canvas.drawLine(cx, cy - radius, cx, cy + radius, ringPaint)
+        ensureDialShader(cx, cy, radius)
 
-        // Range labels
-        labelPaint.textSize = radius * 0.085f
+        // Base gradient disc & concentric reference rings
+        canvas.drawCircle(cx, cy, radius, bgPaint)
+        canvas.drawCircle(cx, cy, radius * 0.25f, subtleRingPaint)
+        canvas.drawCircle(cx, cy, radius * 0.50f, ringPaint)
+        canvas.drawCircle(cx, cy, radius * 0.75f, subtleRingPaint)
+        // Subtle crosshairs
+        canvas.drawLine(cx - radius * 0.96f, cy, cx + radius * 0.96f, cy, subtleRingPaint)
+        canvas.drawLine(cx, cy - radius * 0.96f, cx, cy + radius * 0.96f, subtleRingPaint)
+        // Outer precision bezel
+        canvas.drawCircle(cx, cy, radius, bezelPaint)
+
+        // Fixed 12-o'clock forward lubber mark
+        val lubW = radius * 0.028f
+        val lubH = radius * 0.042f
+        path.reset()
+        path.moveTo(cx, cy - radius + lubH)
+        path.lineTo(cx - lubW, cy - radius - 1f)
+        path.lineTo(cx + lubW, cy - radius - 1f)
+        path.close()
+        canvas.drawPath(path, lubberPaint)
+
+        // Rotating 360° compass bezel ticks & E/S/W cardinal labels
+        val heading = compassHeadingDeg ?: gpsGuide?.phoneNorthDeg
+        if (heading != null && heading.isFinite()) {
+            drawCompassBezel(canvas, cx, cy, radius, heading, compassConfident)
+        }
+
+        // Range labels along lower axis
+        labelPaint.textSize = radius * 0.072f
         canvas.drawText(formatScale(rangeMeters / 2.0), cx, cy + radius * 0.5f - 8f, labelPaint)
-        canvas.drawText(formatScale(rangeMeters), cx, cy + radius - 10f, labelPaint)
+        canvas.drawText(formatScale(rangeMeters), cx, cy + radius * 0.94f - 6f, labelPaint)
 
         val est = estimate
         val showHeatmap = est != null &&
@@ -182,8 +279,8 @@ class RadarView @JvmOverloads constructor(
             (est.locked || (est.axisSpreadDeg >= 30.0 && est.rawErrorDeg <= 45))
         if (showHeatmap) {
             // 1) Draw 360° live probability heatmap around outer band
-            val bandRadius = radius * 0.92f
-            heatPaint.strokeWidth = radius * 0.09f
+            val bandRadius = radius * 0.91f
+            heatPaint.strokeWidth = radius * 0.085f
             heatRect.set(cx - bandRadius, cy - bandRadius, cx + bandRadius, cy + bandRadius)
             val step = DualMicDirectionSolver.STEP_DEG.toFloat()
             for (i in est.heatmap.indices) {
@@ -207,9 +304,9 @@ class RadarView @JvmOverloads constructor(
         val gps = gpsGuide
         val distM = est?.aroundMeters ?: est?.meters ?: gps?.meters
         val distR = if (distM != null && distM.isFinite()) {
-            (min(distM / rangeMeters, 1.0) * radius * 0.85).toFloat().coerceAtLeast(radius * 0.14f)
+            (min(distM / rangeMeters, 1.0) * radius * 0.84).toFloat().coerceAtLeast(radius * 0.16f)
         } else {
-            radius * 0.65f
+            radius * 0.64f
         }
 
         if (est != null && est.locked) {
@@ -228,21 +325,72 @@ class RadarView @JvmOverloads constructor(
             canvas.drawCircle(cx, cy, distR, distRingPaint)
         }
 
-        // 3) Red North arrow + upright "N" marker on compass rim (from magnetometer / true North)
-        val heading = compassHeadingDeg ?: gpsGuide?.phoneNorthDeg
+        // 3) Red North arrow + upright "N" marker on compass rim (always rendered above heatmap/pointer)
         if (heading != null && heading.isFinite()) {
             drawNorthMarker(canvas, cx, cy, radius, heading, compassConfident)
         }
 
-        // 4) Center "me" chevron pointing straight up (phone top edge)
-        val s = radius * 0.085f
+        // 4) Center "me" glowing chevron pointing straight up (phone top edge)
+        val s = radius * 0.082f
+        canvas.drawCircle(cx, cy, s * 1.65f, meGlowPaint)
         path.reset()
         path.moveTo(cx, cy - s * 1.25f)
-        path.lineTo(cx + s * 0.85f, cy + s * 0.95f)
-        path.lineTo(cx, cy + s * 0.45f)
-        path.lineTo(cx - s * 0.85f, cy + s * 0.95f)
+        path.lineTo(cx + s * 0.85f, cy + s * 0.92f)
+        path.lineTo(cx, cy + s * 0.44f)
+        path.lineTo(cx - s * 0.85f, cy + s * 0.92f)
         path.close()
         canvas.drawPath(path, mePaint)
+    }
+
+    private fun drawCompassBezel(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        phoneHeadingDeg: Double,
+        confident: Boolean,
+    ) {
+        val tickAlpha = if (confident) 255 else 130
+        minorTickPaint.alpha = tickAlpha
+        majorTickPaint.alpha = tickAlpha
+        cardinalPaint.alpha = if (confident) 220 else 115
+        cardinalPaint.textSize = radius * 0.078f
+        val textOffset = (cardinalPaint.descent() + cardinalPaint.ascent()) / 2f
+
+        val outerR = radius * 0.985f
+        val minorInnerR = radius * 0.945f
+        val majorInnerR = radius * 0.91f
+        val cardinalR = radius * 0.815f
+
+        for (deg in 0 until 360 step 10) {
+            if (deg == 0) continue // Reserved for hero red North arrow
+            val rad = (deg - phoneHeadingDeg) * PI / 180.0
+            val sinA = sin(rad).toFloat()
+            val cosA = cos(rad).toFloat()
+            val isMajor = deg % 30 == 0
+            val innerR = if (isMajor) majorInnerR else minorInnerR
+            val paint = if (isMajor) majorTickPaint else minorTickPaint
+            canvas.drawLine(
+                cx + innerR * sinA,
+                cy - innerR * cosA,
+                cx + outerR * sinA,
+                cy - outerR * cosA,
+                paint,
+            )
+            if (deg == 90 || deg == 180 || deg == 270) {
+                val label = when (deg) {
+                    90 -> "E"
+                    180 -> "S"
+                    else -> "W"
+                }
+                canvas.drawText(
+                    label,
+                    cx + cardinalR * sinA,
+                    cy - cardinalR * cosA - textOffset,
+                    cardinalPaint,
+                )
+            }
+        }
     }
 
     private fun drawNorthMarker(
@@ -265,11 +413,12 @@ class RadarView @JvmOverloads constructor(
         val alpha = if (confident) 255 else 135
         northArrowPaint.alpha = alpha
         northTextPaint.alpha = alpha
+        northBadgeStrokePaint.alpha = if (confident) 180 else 95
 
         // Crisp red triangle arrow pointing outward at North on the compass rim
-        val tipR = radius * 1.055f
-        val baseR = radius * 0.92f
-        val halfW = radius * 0.058f
+        val tipR = radius * 1.065f
+        val baseR = radius * 0.915f
+        val halfW = radius * 0.056f
         val tipX = cx + tipR * sinN
         val tipY = cy - tipR * cosN
         val baseCx = cx + baseR * sinN
@@ -282,13 +431,14 @@ class RadarView @JvmOverloads constructor(
         path.close()
         canvas.drawPath(path, northArrowPaint)
 
-        // Upright bold red "N" pill right inside the North arrow
-        val labelR = radius * 0.81f
+        // Upright bold red "N" badge right inside the North arrow
+        val labelR = radius * 0.80f
         val lx = cx + labelR * sinN
         val ly = cy - labelR * cosN
-        val badgeR = radius * 0.072f
+        val badgeR = radius * 0.074f
         canvas.drawCircle(lx, ly, badgeR, northBadgeBgPaint)
-        northTextPaint.textSize = radius * 0.105f
+        canvas.drawCircle(lx, ly, badgeR, northBadgeStrokePaint)
+        northTextPaint.textSize = radius * 0.102f
         val textOffset = (northTextPaint.descent() + northTextPaint.ascent()) / 2f
         canvas.drawText("N", lx, ly - textOffset, northTextPaint)
     }
@@ -316,8 +466,8 @@ class RadarView @JvmOverloads constructor(
         val ty = cy - distR * cosA
 
         if (distR > radius * 0.28f) {
-            val startR = radius * 0.14f
-            val tipR = distR - radius * 0.11f
+            val startR = radius * 0.15f
+            val tipR = distR - radius * 0.115f
             val sx = cx + startR * sinA
             val sy = cy - startR * cosA
             val ex = cx + tipR * sinA
@@ -334,10 +484,13 @@ class RadarView @JvmOverloads constructor(
             canvas.drawLine(rx, ry, ex, ey, aPaint)
         }
 
-        val dotR = radius * 0.085f
+        val dotR = radius * 0.088f
+        canvas.drawCircle(tx, ty, dotR + 5f, dotHaloPaint)
         canvas.drawCircle(tx, ty, dotR, dPaint)
-        letterPaint.textSize = dotR * 1.15f
-        canvas.drawText(targetLetter, tx, ty + dotR * 0.4f, letterPaint)
+        canvas.drawCircle(tx, ty, dotR, dotBorderPaint)
+        letterPaint.textSize = dotR * 1.12f
+        val textOffset = (letterPaint.descent() + letterPaint.ascent()) / 2f
+        canvas.drawText(targetLetter, tx, ty - textOffset, letterPaint)
     }
 
     private fun niceRange(m: Double): Double = when {

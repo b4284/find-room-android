@@ -13,9 +13,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="FindRoom S24"
+        android:label="FindRoom"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MaterialComponents.DayNight.NoActionBar">
+        android:theme="@style/Theme.FindRoom">
 
         <activity
             android:name=".MainActivity"

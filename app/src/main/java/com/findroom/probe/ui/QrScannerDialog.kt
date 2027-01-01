@@ -3,6 +3,7 @@ package com.findroom.probe.ui
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
@@ -17,9 +18,9 @@ import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
+import com.google.android.material.button.MaterialButton
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -73,14 +74,20 @@ class QrScannerDialog(
         }
         root.addView(hint)
 
-        val cancel = Button(context).apply {
+        val cancel = MaterialButton(context).apply {
             text = "取消"
+            isAllCaps = false
+            setTextColor(0xFFECF5F0.toInt())
+            backgroundTintList = ColorStateList.valueOf(0xCC18241E.toInt())
+            strokeColor = ColorStateList.valueOf(0xFF324A3C.toInt())
+            strokeWidth = 2
+            cornerRadius = 48
             setOnClickListener { dismiss() }
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-            ).apply { bottomMargin = 48 }
+            ).apply { bottomMargin = 64 }
         }
         root.addView(cancel)
 

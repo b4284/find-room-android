@@ -6,6 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,17 +17,23 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.findroom.probe.audio.BeaconReceiver
 import com.findroom.probe.audio.DualMicRelay
 import com.findroom.probe.crypto.SecureRoom
@@ -63,7 +72,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.7.2-rendezvous"
+        private const val APP_VERSION = "1.7.3-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -96,12 +105,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var panelJoin: View
     private lateinit var panelRoom: View
     private lateinit var panelDev: View
-    private lateinit var btnLeave: Button
+    private lateinit var btnLeave: MaterialButton
     private lateinit var cardPeerPicker: View
     private lateinit var editInvite: EditText
     private lateinit var txtRoomState: TextView
+    private lateinit var txtPeerAvatar: TextView
     private lateinit var txtPeerInfo: TextView
-    private lateinit var btnNextPeer: Button
+    private lateinit var txtPeerSub: TextView
+    private lateinit var btnNextPeer: MaterialButton
     private lateinit var txtBandBadge: TextView
     private lateinit var btnTestDist: Button
     private lateinit var btnAutoSilence: Button
@@ -109,9 +120,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtBigDirection: TextView
     private lateinit var radarView: RadarView
     private lateinit var txtTelemetry: TextView
-    private lateinit var btnSoundFind: Button
-    private lateinit var btnResetSolver: Button
-    private lateinit var btnBeacon: Button
+    private lateinit var btnSoundFind: MaterialButton
+    private lateinit var btnResetSolver: MaterialButton
+    private lateinit var btnBeacon: MaterialButton
     private lateinit var txtToast: TextView
     private lateinit var txtDevToast: TextView
 
@@ -230,7 +241,9 @@ class MainActivity : AppCompatActivity() {
         cardPeerPicker = findViewById(R.id.cardPeerPicker)
         editInvite = findViewById(R.id.editInvite)
         txtRoomState = findViewById(R.id.txtRoomState)
+        txtPeerAvatar = findViewById(R.id.txtPeerAvatar)
         txtPeerInfo = findViewById(R.id.txtPeerInfo)
+        txtPeerSub = findViewById(R.id.txtPeerSub)
         btnNextPeer = findViewById(R.id.btnNextPeer)
         txtBandBadge = findViewById(R.id.txtBandBadge)
         btnTestDist = findViewById(R.id.btnTestDist)
@@ -365,6 +378,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnBeacon.setOnClickListener { togglePeerBeacon() }
         updateControlButtons()
+        styleActionButtons()
     }
 
     override fun onResume() {
@@ -645,34 +659,211 @@ class MainActivity : AppCompatActivity() {
         }
         val nowMs = System.currentTimeMillis()
         val selfGps = gpsTracker.bestSelfFix(nowMs)
-        val labels = currentPeers.map { p ->
+        val sheet = BottomSheetDialog(this)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(22))
+        }
+
+        // Drag handle pill
+        val handle = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(3).toFloat()
+                setColor(0xFF3A5245.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(14)
+            }
+        }
+        root.addView(handle)
+
+        // Sheet header
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isBaselineAligned = false
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+        }
+        headerRow.addView(
+            TextView(this).apply {
+                text = "選擇要找的對象"
+                textSize = 18f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFFECF5F0.toInt())
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        headerRow.addView(
+            TextView(this).apply {
+                text = "房內 ${currentPeers.size} 人"
+                textSize = 12f
+                setTextColor(0xFF9AB3A4.toInt())
+            },
+        )
+        root.addView(headerRow)
+
+        val listBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        for (p in currentPeers) {
+            val isSelected = p.id == selectedPeerId
             val kind = if (p.isApp) "App" else "網頁"
             val status = when {
                 !p.online -> "已斷線"
-                p.away -> "背景"
+                p.away -> "螢幕關閉／背景"
                 p.isApp -> "暫僅支援找網頁"
-                p.soundOk -> "可無聲找"
-                else -> "僅GPS/閃光"
+                p.soundOk -> "支援無聲找"
+                else -> "僅 GPS／閃光"
             }
             val peerFix = peerGpsFixes[p.id]
             val distStr = if (selfGps != null && peerFix != null) {
-                " · ${formatGpsDist(gpsTracker.origin.computeReference(selfGps, peerFix).gpsMeters)}"
+                formatGpsDist(gpsTracker.origin.computeReference(selfGps, peerFix).gpsMeters)
             } else {
-                ""
+                null
             }
-            "${p.name}（$kind · $status$distStr）"
-        }.toTypedArray()
 
-        val checkedIdx = currentPeers.indexOfFirst { it.id == selectedPeerId }
-        AlertDialog.Builder(this)
-            .setTitle("選擇要找的對象")
-            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
-                val chosen = currentPeers.getOrNull(which)
-                if (chosen != null) selectTargetPeer(chosen)
-                dialog.dismiss()
+            val card = MaterialCardView(this).apply {
+                radius = dp(14).toFloat()
+                cardElevation = 0f
+                setCardBackgroundColor(if (isSelected) 0xFF123024.toInt() else 0xFF18241E.toInt())
+                strokeColor = if (isSelected) 0xFF10B981.toInt() else 0xFF24362C.toInt()
+                strokeWidth = if (isSelected) dp(1.5f) else dp(1)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener {
+                    selectTargetPeer(p)
+                    sheet.dismiss()
+                }
             }
-            .setNegativeButton("取消", null)
-            .show()
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                isBaselineAligned = false
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+            }
+
+            val avatar = TextView(this).apply {
+                text = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+                gravity = Gravity.CENTER
+                textSize = 15f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (isSelected) 0xFF042115.toInt() else 0xFF34D399.toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (isSelected) 0xFF10B981.toInt() else 0xFF123426.toInt())
+                    setStroke(dp(1), 0xFF10B981.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            row.addView(avatar)
+
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            infoCol.addView(
+                TextView(this).apply {
+                    text = p.name
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFFECF5F0.toInt())
+                    maxLines = 1
+                },
+            )
+            infoCol.addView(
+                TextView(this).apply {
+                    text = "$kind · $status"
+                    textSize = 12f
+                    setTextColor(
+                        when {
+                            !p.online || p.away -> 0xFF7D9085.toInt()
+                            p.soundOk && !p.isApp -> 0xFF86EFAC.toInt()
+                            else -> 0xFF9AB3A4.toInt()
+                        },
+                    )
+                    maxLines = 1
+                },
+            )
+            row.addView(infoCol)
+
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = dp(8) }
+            }
+            if (distStr != null) {
+                rightCol.addView(
+                    TextView(this).apply {
+                        text = distStr
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(0xFFFBBF24.toInt())
+                    },
+                )
+            }
+            if (isSelected) {
+                rightCol.addView(
+                    TextView(this).apply {
+                        text = "✓ 目前對象"
+                        textSize = 11f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(0xFF34D399.toInt())
+                    },
+                )
+            }
+            row.addView(rightCol)
+
+            card.addView(row)
+            listBox.addView(card)
+        }
+
+        val scroll = ScrollView(this).apply {
+            addView(listBox)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        root.addView(scroll)
+
+        val cancelBtn = MaterialButton(this).apply {
+            text = "關閉"
+            textSize = 14f
+            isAllCaps = false
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = dp(14)
+            setTextColor(0xFF9AB3A4.toInt())
+            backgroundTintList = ColorStateList.valueOf(0xFF18241E.toInt())
+            strokeColor = ColorStateList.valueOf(0xFF2B4034.toInt())
+            strokeWidth = dp(1)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(46),
+            ).apply { topMargin = dp(6) }
+            setOnClickListener { sheet.dismiss() }
+        }
+        root.addView(cancelBtn)
+
+        sheet.setContentView(root)
+        sheet.show()
     }
 
     private fun selectTargetPeer(nextPeer: RoomClient.Peer) {
@@ -698,33 +889,87 @@ class MainActivity : AppCompatActivity() {
     private fun renderPeerBar() {
         val p = selectedPeer()
         btnNextPeer.visibility = if (peers.isNotEmpty()) View.VISIBLE else View.GONE
-        btnNextPeer.text = if (peers.size > 1) "選擇對象 (${peers.size}) ▾" else "對象 ▾"
+        btnNextPeer.text = if (peers.size > 1) "切換 (${peers.size}) ▾" else "對象 ▾"
         if (p == null) {
-            txtPeerInfo.text = "房間裡還沒有其他人（請讓對方開著網頁在同一個房間）"
+            txtPeerAvatar.text = "?"
+            txtPeerInfo.text = "等待對方加入房間…"
+            txtPeerSub.text = "請讓對方開著網頁在同一個房間"
             btnSoundFind.isEnabled = seekPhase != "idle"
             btnBeacon.isEnabled = false
+            styleActionButtons()
             return
         }
         val kindTag = if (p.isApp) "App" else "網頁"
         val stateText = when {
             !p.online -> "已斷線"
             p.away -> "螢幕關閉／背景"
-            p.isApp -> "$kindTag · 暫僅支援找網頁端（不自動發聲）"
+            p.isApp -> "$kindTag · 暫僅支援找網頁端"
             p.beacon != null -> "$kindTag · 閃光發聲中"
             p.soundOk -> "$kindTag · 支援無聲找"
-            else -> "$kindTag（不支援聲音，可測閃光）"
+            else -> "$kindTag · 僅 GPS／閃光"
         }
         val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
-        txtPeerInfo.text = if (eligibleCount >= 2 && !userSelectedPeer && seekPhase == "idle") {
-            "請點此選擇對象（房內共 ${peers.size} 人）"
+        if (eligibleCount >= 2 && !userSelectedPeer && seekPhase == "idle") {
+            txtPeerAvatar.text = "${peers.size}"
+            txtPeerInfo.text = "請選擇要找的對象"
+            txtPeerSub.text = "房內共有 ${peers.size} 位成員 · 點此展開清單"
         } else {
-            "對象：${p.name}（$stateText）"
+            txtPeerAvatar.text = p.name.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            txtPeerInfo.text = p.name
+            txtPeerSub.text = stateText
         }
         val canTalk = p.online && !p.away && (client?.isConnected() == true)
         btnSoundFind.isEnabled = seekPhase != "idle" || (canTalk && p.soundOk && !p.isApp)
         btnBeacon.isEnabled = canTalk
         btnBeacon.text = if (p.beacon == "called") "停閃光" else "閃光叫"
+        styleActionButtons()
     }
+
+    private fun styleActionButtons() {
+        val activeSound = seekPhase != "idle"
+        if (activeSound) {
+            btnSoundFind.backgroundTintList = ColorStateList.valueOf(0xFFDC2626.toInt())
+            btnSoundFind.setTextColor(0xFFFFFFFF.toInt())
+        } else if (btnSoundFind.isEnabled) {
+            btnSoundFind.backgroundTintList = ColorStateList.valueOf(0xFF10B981.toInt())
+            btnSoundFind.setTextColor(0xFF042115.toInt())
+        } else {
+            btnSoundFind.backgroundTintList = ColorStateList.valueOf(0xFF1A2620.toInt())
+            btnSoundFind.setTextColor(0xFF60786B.toInt())
+        }
+
+        if (seekPhase == "locked_hold") {
+            btnResetSolver.backgroundTintList = ColorStateList.valueOf(0xFF123426.toInt())
+            btnResetSolver.strokeColor = ColorStateList.valueOf(0xFF10B981.toInt())
+            btnResetSolver.setTextColor(0xFFA7F3D0.toInt())
+        } else {
+            btnResetSolver.backgroundTintList = ColorStateList.valueOf(0xFF18241E.toInt())
+            btnResetSolver.strokeColor = ColorStateList.valueOf(0xFF324A3C.toInt())
+            btnResetSolver.setTextColor(0xFFECF5F0.toInt())
+        }
+
+        val callingBeacon = selectedPeer()?.beacon == "called"
+        when {
+            callingBeacon -> {
+                btnBeacon.backgroundTintList = ColorStateList.valueOf(0xFFD97706.toInt())
+                btnBeacon.strokeColor = ColorStateList.valueOf(0xFFF59E0B.toInt())
+                btnBeacon.setTextColor(0xFF1A1002.toInt())
+            }
+            !btnBeacon.isEnabled -> {
+                btnBeacon.backgroundTintList = ColorStateList.valueOf(0xFF131C17.toInt())
+                btnBeacon.strokeColor = ColorStateList.valueOf(0xFF1F2D25.toInt())
+                btnBeacon.setTextColor(0xFF566B5F.toInt())
+            }
+            else -> {
+                btnBeacon.backgroundTintList = ColorStateList.valueOf(0xFF18241E.toInt())
+                btnBeacon.strokeColor = ColorStateList.valueOf(0xFF324A3C.toInt())
+                btnBeacon.setTextColor(0xFFECF5F0.toInt())
+            }
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
+    private fun dp(value: Float): Int = (value * resources.displayMetrics.density).roundToInt()
 
     // ---- Sound Session Control (One-Way Beacon + v1.5.0 Two-Way Fallback) ----
 
@@ -1379,6 +1624,7 @@ class MainActivity : AppCompatActivity() {
         val runRec = beginNewRunRecord("relay", selectedBand)
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
+        styleActionButtons()
         txtBigDirection.text = if (isUpdatingBurst) "更新方向中…" else "收音中…平拿手機，微微轉手腕 45° 即可鎖定方向"
 
         lateinit var created: DualMicRelay
@@ -1426,6 +1672,7 @@ class MainActivity : AppCompatActivity() {
         val runRec = beginNewRunRecord("relay", selectedBand)
         btnSoundFind.text = "停止聲音"
         btnResetSolver.text = "重置"
+        styleActionButtons()
         txtBigDirection.text = "回應 $partnerName 中…微微轉手腕 45° 即可鎖定方向"
 
         lateinit var created: DualMicRelay
@@ -1661,6 +1908,7 @@ class MainActivity : AppCompatActivity() {
         hapticClick()
         btnSoundFind.text = "停止找人"
         btnResetSolver.text = "更新方向"
+        styleActionButtons()
         val stepsNeed = lockController.stepsNeededToWake()
         showToast("已鎖定 $partnerName（${round1(lockMs / 1000.0)}s）並停聲；走動 $stepsNeed 步或按「更新方向」再響")
         logEvent(
@@ -1943,7 +2191,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 SoundLockController.HoldTickAction.END_IDLE_TIMEOUT -> {
                     stopSeeking(notifyPeer = true, keepDisplayedEstimate = true, userInitiated = false)
-                    showToast("靜音待機逾時，已釋放對方聲音；按「用雙麥聲音找」可再測")
+                    showToast("靜音待機逾時，已釋放對方聲音；按「用聲音找」可再測")
                     return
                 }
                 SoundLockController.HoldTickAction.NONE -> Unit
@@ -2063,7 +2311,7 @@ class MainActivity : AppCompatActivity() {
                     txtBigDirection.text = String.format(Locale.US, "GPS %s（±%d° · %s）", word, gpsRef.gpsBearingErrDeg.roundToInt(), tail)
                     txtBigDirection.setTextColor(0xFFFBBF24.toInt())
                 } else if (gpsRef.gpsBearingErrDeg >= 80.0) {
-                    txtBigDirection.text = "已在對方附近（GPS ±${combAcc}m）— 按「用雙麥聲音找」精準定位"
+                    txtBigDirection.text = "已在對方附近（GPS ±${combAcc}m）— 按「用聲音找」精準定位"
                     txtBigDirection.setTextColor(0xFFFBBF24.toInt())
                 } else {
                     txtBigDirection.text = "GPS 距離 ${formatGpsDist(gpsRef.gpsMeters)}（羅盤校正中，可輕晃手機）"

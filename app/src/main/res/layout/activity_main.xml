@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0E1310"
+    android:background="@color/fr_bg"
     android:fitsSystemWindows="true">
 
     <!-- Main User-Facing Rendezvous Screen -->
@@ -10,48 +11,48 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:paddingHorizontal="10dp"
+        android:paddingHorizontal="12dp"
         android:paddingTop="8dp"
-        android:paddingBottom="10dp">
+        android:paddingBottom="12dp">
 
-        <!-- Slim Header -->
+        <!-- Header Bar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal">
+
+            <View
+                android:layout_width="9dp"
+                android:layout_height="9dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_brand_dot" />
 
             <TextView
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:letterSpacing="0.02"
                 android:text="FindRoom"
-                android:textColor="#F0F5F2"
-                android:textSize="17sp"
+                android:textColor="@color/fr_text_primary"
+                android:textSize="19sp"
                 android:textStyle="bold" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDevTools"
+                style="@style/Widget.FindRoom.Button.Chip"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="0dp"
-                android:text="開發測試"
-                android:textSize="11sp" />
+                android:text="開發測試" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnLeave"
+                style="@style/Widget.FindRoom.Button.ChipDanger"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:layout_marginStart="6dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="0dp"
                 android:text="離開"
-                android:textSize="11sp"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -60,137 +61,207 @@
             android:id="@+id/txtAiDisclosure"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="v1.7.2-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
-            android:textColor="#7D9487"
+            android:layout_marginTop="4dp"
+            android:text="v1.7.3-rendezvous · 這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。"
+            android:textColor="@color/fr_text_muted"
             android:textSize="11sp" />
 
         <!-- Join Room Card -->
-        <LinearLayout
+        <com.google.android.material.card.MaterialCardView
             android:id="@+id/panelJoin"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="#17201B"
-            android:orientation="vertical"
-            android:padding="14dp">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="加入對方的房間（/r/代碼#金鑰）"
-                android:textColor="#C4D4CA"
-                android:textSize="14sp" />
-
-            <EditText
-                android:id="@+id/editInvite"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="#0E1310"
-                android:hint="貼上完整邀請連結，或按下方掃 QR code"
-                android:inputType="textUri"
-                android:maxLines="2"
-                android:padding="10dp"
-                android:textColor="#FFFFFF"
-                android:textColorHint="#6C7D73"
-                android:textSize="13sp" />
+            android:layout_marginTop="16dp"
+            app:cardBackgroundColor="@color/fr_surface"
+            app:cardCornerRadius="18dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/fr_outline"
+            app:strokeWidth="1dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal">
+                android:orientation="vertical"
+                android:padding="18dp">
 
-                <Button
-                    android:id="@+id/btnScanQr"
-                    android:layout_width="0dp"
+                <TextView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:text="掃描 QR" />
+                    android:text="加入對方的房間"
+                    android:textColor="@color/fr_text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
 
-                <Button
-                    android:id="@+id/btnPaste"
-                    android:layout_width="0dp"
+                <TextView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:text="貼上連結" />
+                    android:layout_marginTop="4dp"
+                    android:text="掃描或貼上房間連結（/r/代碼#金鑰），即可用 GPS 與無聲音波找彼此。"
+                    android:textColor="@color/fr_text_secondary"
+                    android:textSize="12.5sp" />
 
-                <Button
-                    android:id="@+id/btnJoin"
-                    android:layout_width="0dp"
+                <EditText
+                    android:id="@+id/editInvite"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="進房" />
+                    android:layout_marginTop="14dp"
+                    android:background="@drawable/bg_input_rounded"
+                    android:hint="貼上完整邀請連結，或按下方掃描 QR"
+                    android:inputType="textUri"
+                    android:maxLines="2"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="12dp"
+                    android:textColor="@color/fr_text_primary"
+                    android:textColorHint="@color/fr_text_muted"
+                    android:textSize="13.5sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScanQr"
+                        style="@style/Widget.FindRoom.Button.Tonal"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:text="掃描 QR"
+                        android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPaste"
+                        style="@style/Widget.FindRoom.Button.Tonal"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:text="貼上連結"
+                        android:textSize="14sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnJoin"
+                        style="@style/Widget.FindRoom.Button.Primary"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:text="進房"
+                        android:textSize="14sp" />
+                </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
 
         <!-- Active Room Panel: Focused on Giant Compass Radar -->
         <LinearLayout
             android:id="@+id/panelRoom"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:layout_weight="1"
             android:orientation="vertical"
             android:visibility="gone">
 
-            <!-- Slim Room & Location Sharing Status -->
+            <!-- Slim Room & Location Status Pill -->
             <TextView
                 android:id="@+id/txtRoomState"
-                android:layout_width="match_parent"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:background="@drawable/bg_status_pill"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="#8BC4A2"
-                android:textSize="12sp" />
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="4dp"
+                android:text="連線中…"
+                android:textColor="@color/fr_on_primary_container"
+                android:textSize="11.5sp" />
 
-            <!-- Clickable Target Peer Picker Bar -->
-            <LinearLayout
+            <!-- Clickable Target Peer Picker Card -->
+            <com.google.android.material.card.MaterialCardView
                 android:id="@+id/cardPeerPicker"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:background="#17201B"
+                android:layout_marginTop="6dp"
                 android:clickable="true"
                 android:focusable="true"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="7dp">
+                app:cardBackgroundColor="@color/fr_surface"
+                app:cardCornerRadius="15dp"
+                app:cardElevation="0dp"
+                app:rippleColor="@color/fr_ripple"
+                app:strokeColor="@color/fr_outline"
+                app:strokeWidth="1dp">
 
-                <TextView
-                    android:id="@+id/txtPeerInfo"
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="等待對方加入房間…"
-                    android:textColor="#E5EFE9"
-                    android:textSize="14sp" />
+                    android:baselineAligned="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="9dp">
 
-                <Button
-                    android:id="@+id/btnNextPeer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="6dp"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="0dp"
-                    android:text="選擇對象 ▾"
-                    android:textSize="12sp"
-                    android:visibility="gone" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/txtPeerAvatar"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_avatar_circle"
+                        android:gravity="center"
+                        android:text="?"
+                        android:textColor="@color/fr_primary_bright"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/txtPeerInfo"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="等待對方加入房間…"
+                            android:textColor="@color/fr_text_primary"
+                            android:textSize="14.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtPeerSub"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="1dp"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="請讓對方開著網頁在同一個房間"
+                            android:textColor="@color/fr_text_secondary"
+                            android:textSize="11.5sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnNextPeer"
+                        style="@style/Widget.FindRoom.Button.Chip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="8dp"
+                        android:text="選擇 ▾"
+                        android:textColor="@color/fr_text_primary"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <!-- Big Distance + Crisp Direction Readout -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="6dp"
                 android:gravity="center_horizontal"
                 android:orientation="vertical">
 
@@ -198,19 +269,21 @@
                     android:id="@+id/txtBigDistance"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:fontFeatureSettings="tnum"
                     android:text="—"
-                    android:textColor="#FFFFFF"
-                    android:textSize="28sp"
+                    android:textColor="@color/fr_text_primary"
+                    android:textSize="30sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/txtBigDirection"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
                     android:gravity="center"
                     android:text="等待定位或按下方「用聲音找」"
                     android:textColor="#7DD3FC"
-                    android:textSize="15sp" />
+                    android:textSize="14.5sp" />
             </LinearLayout>
 
             <!-- Maximized Live 360° Unified GPS + Acoustic Radar -->
@@ -221,38 +294,43 @@
                 android:layout_marginVertical="4dp"
                 android:layout_weight="1" />
 
-            <!-- Clean 3-Button Action Bar -->
+            <!-- Perfectly Aligned 3-Button Action Bar -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="4dp"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
                 android:orientation="horizontal">
 
-                <Button
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnSoundFind"
+                    style="@style/Widget.FindRoom.Button.Primary"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1.8"
+                    android:layout_height="52dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1.75"
                     android:text="用聲音找"
                     android:textSize="14sp" />
 
-                <Button
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnResetSolver"
+                    style="@style/Widget.FindRoom.Button.Tonal"
                     android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1.05"
-                    android:text="重置"
-                    android:textSize="13sp" />
-
-                <Button
-                    android:id="@+id/btnBeacon"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
+                    android:layout_height="52dp"
+                    android:layout_marginEnd="8dp"
                     android:layout_weight="1.0"
+                    android:text="重置"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnBeacon"
+                    style="@style/Widget.FindRoom.Button.Tonal"
+                    android:layout_width="0dp"
+                    android:layout_height="52dp"
+                    android:layout_weight="1.05"
                     android:text="閃光叫"
-                    android:textSize="13sp" />
+                    android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
 
@@ -260,9 +338,12 @@
             android:id="@+id/txtToast"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:textColor="#FBBF24"
-            android:textSize="12sp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_toast_banner"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:textColor="@color/fr_amber_bright"
+            android:textSize="12.5sp"
             android:visibility="gone" />
     </LinearLayout>
 
@@ -271,7 +352,7 @@
         android:id="@+id/panelDev"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#0E1310"
+        android:background="@color/fr_bg"
         android:clickable="true"
         android:fillViewport="true"
         android:focusable="true"
@@ -286,6 +367,7 @@
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:baselineAligned="false"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -294,12 +376,13 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="開發與測試工具"
-                    android:textColor="#F0F5F2"
-                    android:textSize="18sp"
+                    android:textColor="@color/fr_text_primary"
+                    android:textSize="19sp"
                     android:textStyle="bold" />
 
-                <Button
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnCloseDev"
+                    style="@style/Widget.FindRoom.Button.Primary"
                     android:layout_width="wrap_content"
                     android:layout_height="38dp"
                     android:text="返回方向儀"
@@ -311,157 +394,198 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="開啟此畫面不會中斷正在進行的聲音定位或定位分享。"
-                android:textColor="#8FA899"
-                android:textSize="12sp" />
+                android:textColor="@color/fr_text_secondary"
+                android:textSize="12.5sp" />
 
             <!-- Card 1: Acoustic & Experiment Controls -->
-            <LinearLayout
+            <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="#17201B"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="聲學實驗控制"
-                    android:textColor="#C4D4CA"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/txtBandBadge"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="#0E1310"
-                    android:padding="10dp"
-                    android:text="頻段：15–19k (ultra)"
-                    android:textColor="#9ED9B6"
-                    android:textSize="13sp" />
+                android:layout_marginTop="14dp"
+                app:cardBackgroundColor="@color/fr_surface"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/fr_outline"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                    <Button
-                        android:id="@+id/btnTestDist"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="距離：未設"
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="聲學實驗控制"
+                        android:textColor="@color/fr_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/txtBandBadge"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input_rounded"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="10dp"
+                        android:text="頻段：15–19k (ultra)"
+                        android:textColor="@color/fr_on_primary_container"
                         android:textSize="13sp" />
 
-                    <Button
-                        android:id="@+id/btnAutoSilence"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_weight="1"
-                        android:text="停聲：開"
-                        android:textSize="13sp" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:baselineAligned="false"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnTestDist"
+                            style="@style/Widget.FindRoom.Button.Tonal"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="距離：未設"
+                            android:textSize="13.5sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnAutoSilence"
+                            style="@style/Widget.FindRoom.Button.Tonal"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_weight="1"
+                            android:text="停聲：開"
+                            android:textSize="13.5sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnAimCheck"
+                        style="@style/Widget.FindRoom.Button.Tonal"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="8dp"
+                        android:text="記錄「已對準」基準方向"
+                        android:textSize="13.5sp" />
                 </LinearLayout>
-
-                <Button
-                    android:id="@+id/btnAimCheck"
-                    android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:text="記錄「已對準」基準方向"
-                    android:textSize="13sp" />
-            </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <!-- Card 2: Live Telemetry -->
-            <LinearLayout
+            <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="#17201B"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="即時聲學遙測"
-                    android:textColor="#C4D4CA"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/txtTelemetry"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:background="#0E1310"
-                    android:fontFamily="monospace"
-                    android:padding="10dp"
-                    android:text="等待聲學量測…"
-                    android:textColor="#A8BDB0"
-                    android:textSize="12sp" />
-            </LinearLayout>
-
-            <!-- Card 3: Export Logs & Hardware Probe -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:background="#17201B"
-                android:orientation="vertical"
-                android:padding="12dp">
-
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="紀錄匯出與硬體診斷"
-                    android:textColor="#C4D4CA"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                app:cardBackgroundColor="@color/fr_surface"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/fr_outline"
+                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:padding="14dp">
 
-                    <Button
-                        android:id="@+id/btnCopyLog"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="複製 JSON 紀錄"
-                        android:textSize="13sp" />
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="即時聲學遙測"
+                        android:textColor="@color/fr_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
-                    <Button
-                        android:id="@+id/btnShareLog"
-                        android:layout_width="0dp"
-                        android:layout_height="44dp"
-                        android:layout_weight="1"
-                        android:text="分享紀錄檔"
-                        android:textSize="13sp" />
+                    <TextView
+                        android:id="@+id/txtTelemetry"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:background="@drawable/bg_input_rounded"
+                        android:fontFamily="monospace"
+                        android:padding="12dp"
+                        android:text="等待聲學量測…"
+                        android:textColor="@color/fr_text_secondary"
+                        android:textSize="12sp" />
                 </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
-                <Button
-                    android:id="@+id/btnProbe"
+            <!-- Card 3: Export Logs & Hardware Probe -->
+            <com.google.android.material.card.MaterialCardView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                app:cardBackgroundColor="@color/fr_surface"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="0dp"
+                app:strokeColor="@color/fr_outline"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="44dp"
-                    android:layout_marginTop="8dp"
-                    android:text="開啟硬體摸底探針（ProbeActivity）"
-                    android:textSize="13sp" />
-            </LinearLayout>
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="紀錄匯出與硬體診斷"
+                        android:textColor="@color/fr_text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:baselineAligned="false"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnCopyLog"
+                            style="@style/Widget.FindRoom.Button.Tonal"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:text="複製 JSON 紀錄"
+                            android:textSize="13.5sp" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnShareLog"
+                            style="@style/Widget.FindRoom.Button.Tonal"
+                            android:layout_width="0dp"
+                            android:layout_height="46dp"
+                            android:layout_weight="1"
+                            android:text="分享紀錄檔"
+                            android:textSize="13.5sp" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnProbe"
+                        style="@style/Widget.FindRoom.Button.Tonal"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:layout_marginTop="8dp"
+                        android:text="開啟硬體摸底探針（ProbeActivity）"
+                        android:textSize="13.5sp" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <TextView
                 android:id="@+id/txtDevToast"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:textColor="#FBBF24"
-                android:textSize="12sp"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_toast_banner"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="8dp"
+                android:textColor="@color/fr_amber_bright"
+                android:textSize="12.5sp"
                 android:visibility="gone" />
         </LinearLayout>
     </ScrollView>

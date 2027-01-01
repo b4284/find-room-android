@@ -224,8 +224,10 @@ object RangingEngine {
         val snrDb = (20.0 * log10(combEnv[top] / noise)).roundToInt()
         if (combEnv[top] < MIN_RATIO * noise) return null
 
-        val back = (25.0 * ms).roundToInt()
-        val need = max(DIRECT_RATIO * noise, DIRECT_SHARE * combEnv[top])
+        // Single unstacked chirp: keep direct-peak look-back tight (8 ms, 4.0x noise / 28% top)
+        // so Rayleigh pre-chirp noise bumps cannot falsely hijack the direct-path gate!
+        val back = (8.0 * ms).roundToInt()
+        val need = max(4.0 * noise, 0.28 * combEnv[top])
         var start = top
         for (i in max(sFrom + 1, top - back) until top) {
             if (combEnv[i] >= need && combEnv[i] >= combEnv[i - 1] && combEnv[i] > combEnv[i + 1]) {

@@ -49,7 +49,7 @@ class BeaconReceiver(
         const val MISSES_TO_UNLOCK = 3
         const val WIDE_MISSES_TO_DROP_BASE = 2
         const val WIDE_PRE_S = 0.85
-        const val WIDE_EARLY_POST_S = 0.55
+        const val WIDE_EARLY_POST_S = 0.70
         const val WIDE_POST_S = 1.35
         const val EXTRA_WIDE_PRE_S = 1.20
         const val EXTRA_WIDE_POST_S = 1.80

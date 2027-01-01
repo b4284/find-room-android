@@ -109,13 +109,19 @@ class RendezvousControllerTest {
     fun `AutoBeaconController caps accuracy credit at 50m and waits for user selection when multiple peers exist`() {
         val ctrl = AutoBeaconController()
 
-        // Coarse IP/network fixes (100m + 149m) at 75.3 m (> 65 m): must NOT trigger!
+        // Poor accuracy (> 50 m on EITHER side) must NOT auto-trigger even on first encounter or at 6 m!
         assertFalse(
             ctrl.shouldAutoTrigger("laptop", true, false, true, false, true, 75.3, 100.0, 149.0, 1_000L),
         )
-        // Still triggers at 6 m even with 100 m self network fix (via gpsMeters <= 50 m)
+        assertFalse(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 6.0, 100.0, 6.2, 1_500L),
+        )
+        assertFalse(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 12.0, 10.0, 60.0, 1_800L),
+        )
+        // Once both sides have <= 50 m accuracy, triggers cleanly within 50 m
         assertTrue(
-            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 6.0, 100.0, 6.2, 2_000L),
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 12.0, 20.0, 15.0, 2_000L),
         )
         // Indoor GPS drift while motionless (selfAcc=100m, peerAcc=45m): drifting to 88m and back to 22m MUST NOT re-arm!
         assertFalse(

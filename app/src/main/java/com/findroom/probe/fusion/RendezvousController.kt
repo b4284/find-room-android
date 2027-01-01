@@ -7,6 +7,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 /**
@@ -22,6 +23,7 @@ class AutoBeaconController {
     companion object {
         const val AUTO_DIST_M = 50.0
         const val AUTO_INDOOR_MARGIN_M = 15.0
+        const val MAX_ACC_CREDIT_M = 50.0
         const val REARM_DIST_M = 65.0
         const val BUSY_RETRY_MS = 30_000L
         const val MAX_CONSECUTIVE_TIMEOUTS = 2
@@ -65,14 +67,35 @@ class AutoBeaconController {
     }
 
     /**
-     * App itself went to background / screen off while seeking (#30): re-arm immediately (no 30 s wait)
-     * so returning to foreground while still within 50 m seamlessly resumes auto-trigger.
+     * App itself went to background / screen off while seeking (#30), or user switched to another peer (#36):
+     * re-arm immediately (no 30 s wait) so returning to this peer while still within 50 m resumes seamlessly.
      */
     fun onAppBackgrounded(peerId: String) {
         if (peerId !in suppressedPeers) {
             armedPeers[peerId] = true
             busyUntilMs.remove(peerId)
         }
+    }
+
+    /** User switched target away from [oldPeerId] (#36): not a refusal; re-arm for if user switches back. */
+    fun onPeerSwitchedAway(oldPeerId: String) = onAppBackgrounded(oldPeerId)
+
+    /**
+     * Plan and record a user-initiated switch from an active/holding sound session to [nextPeerId] (#36).
+     * Returns the `(oldPartnerId, oldAskId)` that must receive `sound-end` and stop audio/hold, or `null`
+     * if no active session needs termination.
+     */
+    fun planPeerSwitch(
+        activePhase: String,
+        activePartnerId: String?,
+        activeAskId: String?,
+        nextPeerId: String,
+        compassTracker: CompassOffsetTracker,
+    ): Pair<String, String?>? {
+        if (activePhase == "idle" || activePartnerId == null || activePartnerId == nextPeerId) return null
+        onPeerSwitchedAway(activePartnerId)
+        compassTracker.resetSendThrottle()
+        return activePartnerId to activeAskId
     }
 
     fun onUserStopped(peerId: String) {
@@ -136,12 +159,15 @@ class AutoBeaconController {
         selfAccM: Double?,
         peerAccM: Double?,
         nowMs: Long,
+        eligiblePeerCount: Int = 1,
+        userExplicitlySelected: Boolean = true,
     ): Boolean {
         if (gpsMeters != null && gpsMeters.isFinite() && gpsMeters > REARM_DIST_M && peerId !in suppressedPeers) {
             armedPeers[peerId] = true
             consecutiveTimeouts[peerId] = 0
         }
         if (!seekIdle || !peerOnline || peerAway || !peerSoundOk || peerIsApp) return false
+        if (eligiblePeerCount >= 2 && !userExplicitlySelected) return false
         if (peerId in suppressedPeers) return false
         if (armedPeers[peerId] == false) return false
         val waitUntil = busyUntilMs[peerId] ?: 0L
@@ -149,7 +175,8 @@ class AutoBeaconController {
         if (gpsMeters == null || !gpsMeters.isFinite()) return false
 
         val accSum = (selfAccM ?: 0.0).coerceAtLeast(0.0) + (peerAccM ?: 0.0).coerceAtLeast(0.0)
-        val withinRange = gpsMeters <= AUTO_DIST_M || (gpsMeters - accSum) <= AUTO_INDOOR_MARGIN_M
+        val accCredit = min(accSum, MAX_ACC_CREDIT_M)
+        val withinRange = gpsMeters <= AUTO_DIST_M || (gpsMeters - accCredit) <= AUTO_INDOOR_MARGIN_M
         if (!withinRange) return false
 
         armedPeers[peerId] = false

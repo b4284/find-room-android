@@ -19,7 +19,9 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -61,7 +63,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "FindRoomExp"
-        private const val APP_VERSION = "1.7.0-rendezvous"
+        private const val APP_VERSION = "1.7.1-rendezvous"
         private const val PREFS = "findroom_prefs"
         private const val KEY_DEVICE = "device_key"
         private const val KEY_LAST_INVITE = "last_invite"
@@ -93,6 +95,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var panelJoin: View
     private lateinit var panelRoom: View
+    private lateinit var panelDev: View
+    private lateinit var btnLeave: Button
+    private lateinit var cardPeerPicker: View
     private lateinit var editInvite: EditText
     private lateinit var txtRoomState: TextView
     private lateinit var txtPeerInfo: TextView
@@ -108,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnResetSolver: Button
     private lateinit var btnBeacon: Button
     private lateinit var txtToast: TextView
+    private lateinit var txtDevToast: TextView
 
     private lateinit var orientation: OrientationHistory
     private lateinit var stepMonitor: StepMonitor
@@ -123,6 +129,7 @@ class MainActivity : AppCompatActivity() {
     private var client: RoomClient? = null
     private var peers: List<RoomClient.Peer> = emptyList()
     private var selectedPeerId: String? = null
+    private var userSelectedPeer: Boolean = false
     private var isActivityResumed = false
     private var roomConnDetail: String = ""
     private var lastRoomStateRefreshMs: Long = 0L
@@ -182,7 +189,14 @@ class MainActivity : AppCompatActivity() {
     private val askTimeoutRunnable = Runnable {
         if (seekPhase == "asking") {
             val partnerId = seekPartnerId
+            val currentAskId = askId
             val name = peers.firstOrNull { it.id == partnerId }?.name ?: "對方"
+            logEvent(
+                "ask_timeout",
+                JSONObject()
+                    .put("partner", name)
+                    .put("id", currentAskId ?: JSONObject.NULL),
+            )
             if (partnerId != null) autoBeacon.onAskTimeout(partnerId, System.currentTimeMillis())
             stopSeeking(notifyPeer = false, userInitiated = false)
             showToast("$name 沒有回應，請確認對方開著網頁")
@@ -210,6 +224,9 @@ class MainActivity : AppCompatActivity() {
 
         panelJoin = findViewById(R.id.panelJoin)
         panelRoom = findViewById(R.id.panelRoom)
+        panelDev = findViewById(R.id.panelDev)
+        btnLeave = findViewById(R.id.btnLeave)
+        cardPeerPicker = findViewById(R.id.cardPeerPicker)
         editInvite = findViewById(R.id.editInvite)
         txtRoomState = findViewById(R.id.txtRoomState)
         txtPeerInfo = findViewById(R.id.txtPeerInfo)
@@ -225,6 +242,22 @@ class MainActivity : AppCompatActivity() {
         btnResetSolver = findViewById(R.id.btnResetSolver)
         btnBeacon = findViewById(R.id.btnBeacon)
         txtToast = findViewById(R.id.txtToast)
+        txtDevToast = findViewById(R.id.txtDevToast)
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (panelDev.visibility == View.VISIBLE) {
+                        panelDev.visibility = View.GONE
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            },
+        )
 
         orientation = OrientationHistory(this)
         stepMonitor = StepMonitor(this, orientation) {
@@ -257,7 +290,14 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         editInvite.setText(prefs.getString(KEY_LAST_INVITE, ""))
 
+        findViewById<Button>(R.id.btnDevTools).setOnClickListener {
+            panelDev.visibility = View.VISIBLE
+        }
+        findViewById<Button>(R.id.btnCloseDev).setOnClickListener {
+            panelDev.visibility = View.GONE
+        }
         findViewById<Button>(R.id.btnProbe).setOnClickListener {
+            panelDev.visibility = View.GONE
             stopSeeking(notifyPeer = true)
             startActivity(Intent(this, ProbeActivity::class.java))
         }
@@ -268,8 +308,13 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnPaste).setOnClickListener { pasteInviteFromClipboard() }
         findViewById<Button>(R.id.btnJoin).setOnClickListener { joinFromInput() }
-        findViewById<Button>(R.id.btnLeave).setOnClickListener { leaveRoom() }
-        btnNextPeer.setOnClickListener { cyclePeer() }
+        btnLeave.setOnClickListener { leaveRoom() }
+        btnNextPeer.setOnClickListener { showPeerPickerDialog() }
+        cardPeerPicker.setOnClickListener { if (peers.isNotEmpty()) showPeerPickerDialog() }
+        txtBigDirection.setOnClickListener {
+            val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
+            if (seekPhase == "idle" && eligibleCount >= 2 && !userSelectedPeer) showPeerPickerDialog()
+        }
         btnTestDist.setOnClickListener {
             testDistIndex = (testDistIndex + 1) % TEST_DIST_OPTIONS.size
             val chosen = TEST_DIST_OPTIONS[testDistIndex]
@@ -291,6 +336,7 @@ class MainActivity : AppCompatActivity() {
                     showToast("對方也是 App（App 對 App 發聲尚未開放，目前僅支援找網頁端）")
                     return@setOnClickListener
                 }
+                if (p != null) userSelectedPeer = true
                 withPermission(Manifest.permission.RECORD_AUDIO) { startSeeking(isAuto = false) }
             }
         }
@@ -421,6 +467,7 @@ class MainActivity : AppCompatActivity() {
         solver.reset()
         autoBeacon.reset()
         compassTracker.reset()
+        userSelectedPeer = false
         lastAdoptedConeMs = 0L
         lastSoundDirShared = false
         gpsTracker.resetOrigin()
@@ -466,9 +513,25 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPeersChanged(newPeers: List<RoomClient.Peer>) {
                     runOnUiThread {
+                        val prevId = selectedPeerId
+                        val prevName = peers.firstOrNull { it.id == prevId }?.name
                         peers = newPeers
-                        if (selectedPeerId == null || newPeers.none { it.id == selectedPeerId }) {
-                            selectedPeerId = newPeers.firstOrNull { it.online }?.id ?: newPeers.firstOrNull()?.id
+                        val prevMissing = prevId != null && newPeers.none { it.id == prevId }
+                        if (prevId == null || prevMissing) {
+                            val chosen = newPeers.firstOrNull { it.online && !it.away && it.soundOk && !it.isApp }
+                                ?: newPeers.firstOrNull { it.online }
+                                ?: newPeers.firstOrNull()
+                            selectedPeerId = chosen?.id
+                            userSelectedPeer = false
+                            if (chosen != null || prevMissing) {
+                                logEvent(
+                                    "peer_switch",
+                                    JSONObject()
+                                        .put("reason", if (prevMissing) "peer_left" else "auto_initial")
+                                        .put("from", prevName ?: JSONObject.NULL)
+                                        .put("to", chosen?.name ?: JSONObject.NULL),
+                                )
+                            }
                         }
                         for (p in newPeers) {
                             autoBeacon.onPeerAwayState(p.id, p.away)
@@ -515,6 +578,7 @@ class MainActivity : AppCompatActivity() {
 
         panelJoin.visibility = View.GONE
         panelRoom.visibility = View.VISIBLE
+        btnLeave.visibility = View.VISIBLE
         renderPeerBar()
         showToast("")
     }
@@ -523,6 +587,7 @@ class MainActivity : AppCompatActivity() {
         stopSeeking(notifyPeer = true, userInitiated = false)
         autoBeacon.reset()
         compassTracker.reset()
+        userSelectedPeer = false
         lastAdoptedConeMs = 0L
         lastSoundDirShared = false
         roomConnDetail = ""
@@ -536,7 +601,10 @@ class MainActivity : AppCompatActivity() {
         room = null
         peers = emptyList()
         selectedPeerId = null
+        userSelectedPeer = false
         panelRoom.visibility = View.GONE
+        panelDev.visibility = View.GONE
+        btnLeave.visibility = View.GONE
         panelJoin.visibility = View.VISIBLE
     }
 
@@ -556,16 +624,67 @@ class MainActivity : AppCompatActivity() {
 
     private fun peerById(id: String?): RoomClient.Peer? = id?.let { target -> peers.firstOrNull { it.id == target } }
 
-    private fun cyclePeer() {
-        if (peers.size <= 1) return
-        val idx = peers.indexOfFirst { it.id == selectedPeerId }
-        selectedPeerId = peers[(idx + 1) % peers.size].id
+    private fun showPeerPickerDialog() {
+        val currentPeers = peers
+        if (currentPeers.isEmpty()) {
+            showToast("房間裡還沒有其他人")
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val selfGps = gpsTracker.bestSelfFix(nowMs)
+        val labels = currentPeers.map { p ->
+            val kind = if (p.isApp) "App" else "網頁"
+            val status = when {
+                !p.online -> "已斷線"
+                p.away -> "背景"
+                p.isApp -> "暫僅支援找網頁"
+                p.soundOk -> "可無聲找"
+                else -> "僅GPS/閃光"
+            }
+            val peerFix = peerGpsFixes[p.id]
+            val distStr = if (selfGps != null && peerFix != null) {
+                " · ${formatGpsDist(gpsTracker.origin.computeReference(selfGps, peerFix).gpsMeters)}"
+            } else {
+                ""
+            }
+            "${p.name}（$kind · $status$distStr）"
+        }.toTypedArray()
+
+        val checkedIdx = currentPeers.indexOfFirst { it.id == selectedPeerId }
+        AlertDialog.Builder(this)
+            .setTitle("選擇要找的對象")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = currentPeers.getOrNull(which)
+                if (chosen != null) selectTargetPeer(chosen)
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun selectTargetPeer(nextPeer: RoomClient.Peer) {
+        val prevPeer = selectedPeer()
+        val toStop = autoBeacon.planPeerSwitch(seekPhase, seekPartnerId, askId, nextPeer.id, compassTracker)
+        if (toStop != null) {
+            // Stop previous peer's sound session cleanly so displayed peer and active sound peer always match (#36)
+            stopSeeking(notifyPeer = true, userInitiated = false)
+        }
+        selectedPeerId = nextPeer.id
+        userSelectedPeer = true
+        logEvent(
+            "peer_switch",
+            JSONObject()
+                .put("reason", "user")
+                .put("from", prevPeer?.name ?: JSONObject.NULL)
+                .put("to", nextPeer.name),
+        )
         renderPeerBar()
     }
 
     private fun renderPeerBar() {
         val p = selectedPeer()
-        btnNextPeer.visibility = if (peers.size > 1) View.VISIBLE else View.GONE
+        btnNextPeer.visibility = if (peers.isNotEmpty()) View.VISIBLE else View.GONE
+        btnNextPeer.text = if (peers.size > 1) "選擇對象 (${peers.size}) ▾" else "對象 ▾"
         if (p == null) {
             txtPeerInfo.text = "房間裡還沒有其他人（請讓對方開著網頁在同一個房間）"
             btnSoundFind.isEnabled = seekPhase != "idle"
@@ -581,7 +700,12 @@ class MainActivity : AppCompatActivity() {
             p.soundOk -> "$kindTag · 支援無聲找"
             else -> "$kindTag（不支援聲音，可測閃光）"
         }
-        txtPeerInfo.text = "對象：${p.name}（$stateText）"
+        val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
+        txtPeerInfo.text = if (eligibleCount >= 2 && !userSelectedPeer && seekPhase == "idle") {
+            "請點此選擇對象（房內共 ${peers.size} 人）"
+        } else {
+            "對象：${p.name}（$stateText）"
+        }
         val canTalk = p.online && !p.away && (client?.isConnected() == true)
         btnSoundFind.isEnabled = seekPhase != "idle" || (canTalk && p.soundOk && !p.isApp)
         btnBeacon.isEnabled = canTalk
@@ -707,10 +831,10 @@ class MainActivity : AppCompatActivity() {
         if (!keepDisplayedEstimate) {
             lastEstimate = null
             txtBigDistance.text = "—"
-            txtBigDirection.text = "等待 GPS 距離或按「用雙麥聲音找」"
+            txtBigDirection.text = "等待定位或按下方「用聲音找」"
             txtBigDirection.setTextColor(0xFF7DD3FC.toInt())
         }
-        btnSoundFind.text = "用雙麥聲音找"
+        btnSoundFind.text = "用聲音找"
         btnResetSolver.text = "重置"
         renderPeerBar()
     }
@@ -767,6 +891,13 @@ class MainActivity : AppCompatActivity() {
             "sound-no" -> {
                 if (body.optString("id") == askId) {
                     val why = body.optString("why", "refused")
+                    logEvent(
+                        "sound_no",
+                        JSONObject()
+                            .put("partner", senderName)
+                            .put("id", askId ?: JSONObject.NULL)
+                            .put("why", why),
+                    )
                     when (why) {
                         "refused", "web" -> autoBeacon.onPeerRefused(fromId)
                         "busy" -> autoBeacon.onPeerBusy(fromId, System.currentTimeMillis())
@@ -787,6 +918,13 @@ class MainActivity : AppCompatActivity() {
             "sound-end" -> {
                 if (body.optString("id") == askId) {
                     val peerAway = peerById(fromId)?.away == true
+                    logEvent(
+                        "sound_end",
+                        JSONObject()
+                            .put("partner", senderName)
+                            .put("id", askId ?: JSONObject.NULL)
+                            .put("peerAway", peerAway),
+                    )
                     // Treat sound-end like busy (30s retry); if peer explicitly clicked Stop, Web replies `refused` (#28 §1)
                     autoBeacon.onPeerEnded(fromId, System.currentTimeMillis())
                     stopSeeking(notifyPeer = false, userInitiated = false)
@@ -1737,7 +1875,9 @@ class MainActivity : AppCompatActivity() {
             null
         }
 
-        // Auto-start acoustic beacon when selected web peer comes within 50 m (or indoor 15 m margin)
+        val eligibleCount = peers.count { it.online && !it.away && it.soundOk && !it.isApp }
+
+        // Auto-start acoustic beacon when selected web peer comes within 50 m (or <= 15 m after capped 50 m accuracy credit)
         if (seekPhase == "idle" && isActivityResumed && targetPeer != null && gpsRef != null && selfGps != null && peerGps != null) {
             val freshSelf = nowMs - selfGps.fixTimeMs <= 60_000L
             val freshPeer = nowMs - peerGps.fixTimeMs <= 60_000L
@@ -1752,6 +1892,8 @@ class MainActivity : AppCompatActivity() {
                     selfAccM = selfGps.accM,
                     peerAccM = peerGps.accM,
                     nowMs = nowMs,
+                    eligiblePeerCount = eligibleCount,
+                    userExplicitlySelected = userSelectedPeer,
                 )
             ) {
                 logEvent(
@@ -1877,6 +2019,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (seekPhase == "idle") {
+            if (eligibleCount >= 2 && !userSelectedPeer) {
+                if (gpsRef != null) txtBigDistance.text = formatGpsDist(gpsRef.gpsMeters)
+                txtBigDirection.text = "房間裡有 $eligibleCount 位對象，請點上方「選擇對象」挑選要找誰"
+                txtBigDirection.setTextColor(0xFFFBBF24.toInt())
+                return
+            }
             if (gpsRef != null && selfGps != null && peerGps != null) {
                 txtBigDistance.text = formatGpsDist(gpsRef.gpsMeters)
                 val combAcc = hypot(selfGps.accM, peerGps.accM).roundToInt()
@@ -2091,7 +2239,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showToast(text: String) {
+        val vis = if (text.isBlank()) View.GONE else View.VISIBLE
         txtToast.text = text
+        txtToast.visibility = vis
+        txtDevToast.text = text
+        txtDevToast.visibility = vis
     }
 
     private fun round1(v: Double): Double = if (v.isFinite()) (v * 10.0).roundToInt() / 10.0 else 0.0

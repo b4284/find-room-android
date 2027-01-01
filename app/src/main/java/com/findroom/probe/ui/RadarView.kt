@@ -140,7 +140,7 @@ class RadarView @JvmOverloads constructor(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val radius = min(cx, cy) * 0.86f
+        val radius = min(cx, cy) * 0.94f
         if (radius <= 20f) return
 
         // Base disc & reference circles

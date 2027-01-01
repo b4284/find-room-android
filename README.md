@@ -4,7 +4,7 @@
 >
 > 非 AI 撰寫的部分包括：AndroidX（`core-ktx`、`appcompat`）、Material Components、OkHttp、ZXing core、測試套件（JUnit、`org.json`），以及 Kotlin、Android Gradle Plugin 與 Gradle／Gradle Wrapper 建置工具（`gradlew`、`gradlew.bat`、`gradle/wrapper/gradle-wrapper.jar`）。
 
-Native Android client for [find-room](https://github.com/b4284/find-room) (`1.7.0-rendezvous`), designed to help travel companions reunite or strangers find each other quickly — even when the other person only opens a web link.
+Native Android client for [find-room](https://github.com/b4284/find-room) (`1.7.1-rendezvous`), designed to help travel companions reunite or strangers find each other quickly — even when the other person only opens a web link.
 
 ## Key Features
 
@@ -25,7 +25,7 @@ Native Android client for [find-room](https://github.com/b4284/find-room) (`1.7.
 Requires JDK 17+ and Android SDK (`local.properties` pointing to `sdk.dir`).
 
 ```bash
-# Run unit tests (39 tests)
+# Run unit tests (41 tests)
 ./gradlew testDebugUnitTest
 
 # Build debug APK and install to a connected device

@@ -106,6 +106,85 @@ class RendezvousControllerTest {
     }
 
     @Test
+    fun `AutoBeaconController caps accuracy credit at 50m and waits for user selection when multiple peers exist`() {
+        val ctrl = AutoBeaconController()
+
+        // Coarse IP/network fixes (100m + 149m) at 75.3 m (> 65 m): must NOT trigger!
+        assertFalse(
+            ctrl.shouldAutoTrigger("laptop", true, false, true, false, true, 75.3, 100.0, 149.0, 1_000L),
+        )
+        // Still triggers at 6 m even with 100 m self network fix (via gpsMeters <= 50 m)
+        assertTrue(
+            ctrl.shouldAutoTrigger("s9fe", true, false, true, false, true, 6.0, 100.0, 6.2, 2_000L),
+        )
+
+        // Multi-peer room (2 eligible web peers) before user selects -> does NOT auto-trigger
+        assertFalse(
+            ctrl.shouldAutoTrigger(
+                peerId = "peerA",
+                peerOnline = true,
+                peerAway = false,
+                peerSoundOk = true,
+                peerIsApp = false,
+                seekIdle = true,
+                gpsMeters = 20.0,
+                selfAccM = 5.0,
+                peerAccM = 5.0,
+                nowMs = 3_000L,
+                eligiblePeerCount = 2,
+                userExplicitlySelected = false,
+            ),
+        )
+        // Once user explicitly selects peerA -> triggers immediately!
+        assertTrue(
+            ctrl.shouldAutoTrigger(
+                peerId = "peerA",
+                peerOnline = true,
+                peerAway = false,
+                peerSoundOk = true,
+                peerIsApp = false,
+                seekIdle = true,
+                gpsMeters = 20.0,
+                selfAccM = 5.0,
+                peerAccM = 5.0,
+                nowMs = 3_500L,
+                eligiblePeerCount = 2,
+                userExplicitlySelected = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `switching peer mid-seek and during silent hold sends sound-end to A, re-arms A, and routes sound-dir only to B`() {
+        val ctrl = AutoBeaconController()
+        val compass = CompassOffsetTracker()
+        compass.recordSample(1_000L, magAzDeg = 0.0, declinationDeg = 0.0, gyroForwardDeg = 0.0, compassAcc = 3)
+
+        // Case 1: Active search on A -> switch to B
+        assertTrue(ctrl.shouldAutoTrigger("A", true, false, true, false, true, 20.0, 5.0, 5.0, 1_000L))
+        val dirA = compass.buildSoundDirIfDue(2_000L, "ask-A", true, 90.0, 12, 1_800L, inHold = false, stepsSinceHold = 0)
+        assertEquals("ask-A", dirA?.id)
+
+        val endEvents = mutableListOf<Pair<String, String?>>()
+        val toStop1 = ctrl.planPeerSwitch("on", "A", "ask-A", "B", compass)
+        assertNotNull("Switching away from active A must return sound-end target", toStop1)
+        endEvents += toStop1!!
+        assertEquals("A" to "ask-A", endEvents.last())
+
+        // B auto-triggers cleanly; subsequent sound-dir carries only B's askId (not throttled by A's send!)
+        assertTrue(ctrl.shouldAutoTrigger("B", true, false, true, false, true, 15.0, 5.0, 5.0, 2_200L))
+        val dirB = compass.buildSoundDirIfDue(2_300L, "ask-B", true, 90.0, 12, 2_250L, inHold = false, stepsSinceHold = 0)
+        assertNotNull("Switching to B must immediately allow sound-dir for B", dirB)
+        assertEquals("ask-B", dirB!!.id)
+
+        // Case 2: Switch back from B while B is in silent locked_hold -> A was re-armed and triggers again!
+        val toStop2 = ctrl.planPeerSwitch("locked_hold", "B", "ask-B", "A", compass)
+        assertNotNull("Switching away from locked_hold B must also emit sound-end", toStop2)
+        assertEquals("B" to "ask-B", toStop2)
+        assertTrue("Re-armed A should auto-trigger when switched back", ctrl.shouldAutoTrigger("A", true, false, true, false, true, 20.0, 5.0, 5.0, 3_000L))
+    }
+
+    @Test
     fun `CompassOffsetTracker flips bearing to Peer-to-App, applies 15deg error floor, and blocks magnetic disturbance`() {
         val tracker = CompassOffsetTracker()
 
